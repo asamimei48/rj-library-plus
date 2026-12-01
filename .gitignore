@@ -1,0 +1,29 @@
+# Local app settings, caches, and library state
+/data/
+.rj-library-downloading/
+*.part
+
+# Internal project notes
+/architecture.md
+/docs/internal/
+
+# Python caches and environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local editor settings and environment overrides
+/.vscode/
+/.idea/
+/.env
+/.env.*
+!/.env.example
+
+# Keep the bundled frontend dependencies. Skip unused local font assets.
+/web/vendor/fonts/google-sans-flex-latin.woff2
+/web/vendor/fonts/instrument-serif-italic-latin.woff2
+/web/vendor/fonts/instrument-serif-latin.woff2

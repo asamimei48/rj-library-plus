@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#FCF9F2" />
+    <title>rj-library+</title>
+    <meta name="application-name" content="rj-library+" />
+    <meta name="apple-mobile-web-app-title" content="rj-library+" />
+    <meta name="description" content="rj-library+ — 扫描本地文件夹里的 RJ 音声作品，缓存 asmr.one 的标题、社团与封面。" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/vendor/fonts/roboto-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+
+    <script>
+      ;(() => {
+        try {
+          const stored = localStorage.getItem('rj-theme')
+          const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          const valid = stored === 'light' || stored === 'dark' || stored === 'pink'
+          const theme = valid ? stored : (prefersDark ? 'dark' : 'light')
+          document.documentElement.dataset.theme = theme
+          const meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) {
+            meta.setAttribute('content', theme === 'dark' ? '#0C0C0B' : theme === 'pink' ? '#FCF6F8' : '#FCF9F2')
+          }
+        } catch {
+          document.documentElement.dataset.theme = 'light'
+        }
+      })()
+    </script>
+
+    <link rel="stylesheet" href="/tokens.css" />
+    <link rel="stylesheet" href="/style.css" />
+
+    <script type="importmap">
+      {
+        "imports": {
+          "lit": "/node_modules/lit/index.js",
+          "lit/": "/node_modules/lit/",
+          "lit-html": "/node_modules/lit-html/lit-html.js",
+          "lit-html/": "/node_modules/lit-html/",
+          "lit-element/lit-element.js": "/node_modules/lit-element/lit-element.js",
+          "lit-element/": "/node_modules/lit-element/",
+          "@lit/reactive-element": "/node_modules/@lit/reactive-element/reactive-element.js",
+          "@lit/reactive-element/": "/node_modules/@lit/reactive-element/",
+          "material/": "/vendor/material/"
+        }
+      }
+    </script>
+    <script type="module" src="/app.js"></script>
+  </head>
+
+  <body>
+    <section class="auth-gate" id="auth-gate" hidden>
+      <div class="auth-panel">
+        <div class="auth-mark"><md-icon>lock</md-icon></div>
+        <p class="auth-eyebrow">rj-library+</p>
+        <h1>连接收藏</h1>
+        <p class="auth-copy">在运行服务的电脑窗口里查看 6 位配对码。配对一次后，这台设备会记住登录状态。</p>
+        <md-text-field
+          id="auth-pin"
+          label="6 位配对码"
+          color="outlined"
+          inputmode="numeric"
+          maxlength="6"
+          autocomplete="one-time-code"></md-text-field>
+        <md-button color="filled" id="auth-submit" trailing-icon>
+          连接
+          <md-icon slot="icon">arrow_forward</md-icon>
+        </md-button>
+        <p class="auth-error" id="auth-error"></p>
+        <p class="auth-device">设备：<span id="auth-device-name"></span></p>
+      </div>
+    </section>
+
+    <header class="appbar-shell">
+      <md-app-bar id="app-bar" scroll-behavior="scroll" scroll-target="window">
+        <div slot="headline" class="appbar-headline">
+          <span class="appbar-title">
+            <span class="wordmark">rj-library+</span>
+          </span>
+        </div>
+
+        <div slot="action-items" class="appbar-actions">
+          <md-icon-button id="integrity-trigger" aria-label="云端校验队列" aria-controls="integrity-panel" aria-expanded="false">
+            <md-icon>fact_check</md-icon>
+          </md-icon-button>
+          <md-icon-button id="favorites-trigger" aria-label="单条音频收藏">
+            <md-icon>star</md-icon>
+          </md-icon-button>
+          <md-icon-button id="downloads-trigger" aria-label="下载管理">
+            <md-icon>download</md-icon>
+          </md-icon-button>
+          <md-icon-button id="search-trigger" aria-label="搜索收藏">
+            <md-icon>search</md-icon>
+          </md-icon-button>
+          <md-icon-button id="theme-toggle" aria-label="切换明暗主题">
+            <md-icon id="theme-icon">dark_mode</md-icon>
+          </md-icon-button>
+          <md-icon-button id="settings-trigger" aria-label="设置">
+            <md-icon>settings</md-icon>
+          </md-icon-button>
+        </div>
+      </md-app-bar>
+    </header>
+
+    <main>
+      <section id="collection" class="collection" aria-label="收藏列表">
+        <div class="toolbar">
+          <md-search
+            id="search-field"
+            placeholder="搜索标题、社团或 RJ 号"
+            label="搜索收藏"></md-search>
+
+          <md-select id="sort-select" label="排序" color="outlined" value="mtime">
+            <md-select-option value="mtime"><div slot="headline">最近下载</div></md-select-option>
+            <md-select-option value="release"><div slot="headline">发售时间</div></md-select-option>
+            <md-select-option value="title"><div slot="headline">标题</div></md-select-option>
+            <md-select-option value="size"><div slot="headline">文件大小</div></md-select-option>
+          </md-select>
+
+          <md-select id="circle-select" label="社团" color="outlined" value="all">
+            <md-select-option value="all"><div slot="headline">全部社团</div></md-select-option>
+          </md-select>
+
+          <md-select id="tag-select" label="标签" color="outlined" value="all">
+            <md-select-option value="all"><div slot="headline">全部标签</div></md-select-option>
+          </md-select>
+
+          <label class="switch-line">
+            <span>R18 遮罩</span>
+            <md-switch id="blur-switch" aria-label="遮罩 R18 封面"></md-switch>
+          </label>
+
+          <md-button color="filled" id="scan-btn" size="medium" trailing-icon>
+            扫描文件夹
+            <md-icon slot="icon">refresh</md-icon>
+          </md-button>
+        </div>
+
+        <div class="result-bar">
+          <span id="result-label">0 个作品</span>
+          <span id="cache-label">缓存 0 / 0</span>
+          <span class="progress-wrap">
+            <md-progress id="fetch-progress" type="linear" value="0" hidden></md-progress>
+            <span id="progress-text"></span>
+          </span>
+        </div>
+
+        <div class="work-grid" id="work-grid"></div>
+        <nav class="pager" id="pager" aria-label="分页" hidden>
+          <md-icon-button id="pager-first" aria-label="首页">
+            <md-icon>first_page</md-icon>
+          </md-icon-button>
+          <md-icon-button id="pager-prev" aria-label="上一页">
+            <md-icon>chevron_left</md-icon>
+          </md-icon-button>
+          <span class="pager-label" id="pager-label" aria-live="polite"></span>
+          <div class="pager-jump">
+            <md-text-field
+              id="pager-input"
+              label="页码"
+              color="outlined"
+              inputmode="numeric"></md-text-field>
+            <md-button id="pager-go" color="text">跳转</md-button>
+          </div>
+          <md-icon-button id="pager-next" aria-label="下一页">
+            <md-icon>chevron_right</md-icon>
+          </md-icon-button>
+          <md-icon-button id="pager-last" aria-label="尾页">
+            <md-icon>last_page</md-icon>
+          </md-icon-button>
+        </nav>
+        <div class="empty-state" id="empty" hidden></div>
+      </section>
+
+      <section id="downloads-page" class="downloads-page" aria-label="下载管理" hidden>
+        <div class="downloads-head">
+          <div>
+            <p class="page-eyebrow">CLOUD DOWNLOADS</p>
+            <h1>下载管理</h1>
+            <div class="downloads-summary-row">
+              <p id="downloads-summary">没有下载任务</p>
+              <span class="downloads-total-speed" id="downloads-total-speed" title="实时总下载速度" aria-label="实时总下载速度" hidden>
+                <md-icon>speed</md-icon>
+                <span id="downloads-speed-value">0 B/s</span>
+              </span>
+            </div>
+          </div>
+          <div class="downloads-head-actions">
+            <md-button color="filled" id="downloads-resume-all" hidden>
+              <md-icon slot="icon">play_arrow</md-icon>
+              全部开始
+            </md-button>
+            <md-button color="tonal" id="downloads-pause-all" hidden>
+              <md-icon slot="icon">pause</md-icon>
+              全部暂停
+            </md-button>
+            <md-button color="text" id="downloads-back">
+              <md-icon slot="icon">arrow_back</md-icon>
+              返回收藏
+            </md-button>
+            <md-button color="tonal" id="downloads-refresh">
+              <md-icon slot="icon">refresh</md-icon>
+              刷新
+            </md-button>
+          </div>
+        </div>
+        <md-card type="outlined" class="download-query-card">
+          <div class="download-query-copy">
+            <md-icon>travel_explore</md-icon>
+            <strong>查询云端作品</strong>
+          </div>
+          <div class="download-query-form">
+            <md-text-field
+              id="download-rj-field"
+              label="RJ 号"
+              color="outlined"
+              placeholder="例如 RJ01626202"
+              autocomplete="off"></md-text-field>
+            <md-button color="filled" id="download-rj-query">
+              <md-icon slot="icon" class="query-icon">search</md-icon>
+              <span slot="icon" class="query-spinner" hidden aria-hidden="true"></span>
+              <span class="query-label">查询并下载</span>
+            </md-button>
+          </div>
+        </md-card>
+        <div class="download-task-list" id="download-task-list"></div>
+        <div class="empty-state downloads-empty" id="downloads-empty" hidden>
+          <div class="empty-icon"><md-icon>cloud_download</md-icon></div>
+          <h2>还没有下载任务</h2>
+          <p>在上方输入任意 RJ 号查询云端文件；也可以从本地作品详情使用快捷入口。</p>
+          <md-button color="filled" id="downloads-empty-back">浏览收藏</md-button>
+        </div>
+      </section>
+
+      <section id="favorites-page" class="favorites-page" aria-label="音频收藏" hidden>
+        <div class="downloads-head favorites-head">
+          <div>
+            <p class="page-eyebrow">AUDIO FAVORITES</p>
+            <h1>音频收藏</h1>
+            <p id="favorites-summary">还没有收藏的单条音频</p>
+          </div>
+          <div class="downloads-head-actions">
+            <md-button color="text" id="favorites-back">
+              <md-icon slot="icon">arrow_back</md-icon>
+              返回收藏
+            </md-button>
+            <md-button color="tonal" id="favorites-refresh">
+              <md-icon slot="icon">refresh</md-icon>
+              刷新
+            </md-button>
+          </div>
+        </div>
+        <div class="favorites-list" id="favorites-list"></div>
+        <div class="empty-state downloads-empty" id="favorites-empty" hidden>
+          <div class="empty-icon"><md-icon>star</md-icon></div>
+          <h2>还没有收藏的单条音频</h2>
+          <p>在文件浏览器、底部播放条或播放页点击五角星，就能把喜欢的单条音频收藏到这里。</p>
+          <md-button color="filled" id="favorites-empty-back">浏览收藏</md-button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="page-footer">
+      <span>rj-library+</span>
+    </footer>
+
+    <div
+      id="detail-dialog"
+      class="secondary-dialog detail-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="detail-headline"
+      hidden>
+      <div class="secondary-panel">
+        <header class="secondary-head">
+          <div class="secondary-title" id="detail-headline"></div>
+          <div class="detail-head-actions">
+            <md-icon-button data-act="reveal" aria-label="在文件夹中显示">
+              <md-icon>folder_open</md-icon>
+            </md-icon-button>
+            <md-icon-button data-act="refresh" aria-label="刷新资料">
+              <md-icon>refresh</md-icon>
+            </md-icon-button>
+            <md-icon-button id="detail-close-top" aria-label="关闭">
+              <md-icon>close</md-icon>
+            </md-icon-button>
+          </div>
+        </header>
+        <div class="secondary-body" id="detail-content"></div>
+        <footer class="secondary-actions" id="detail-actions"></footer>
+      </div>
+    </div>
+
+    <md-card id="integrity-panel" class="integrity-panel" type="outlined" role="region" aria-labelledby="integrity-title" hidden>
+      <header class="integrity-header">
+        <div class="integrity-heading">
+          <h2 id="integrity-title">云端校验队列</h2>
+          <p id="integrity-queue-summary" class="integrity-queue-summary" role="status" hidden></p>
+        </div>
+        <md-icon-button id="integrity-close" aria-label="关闭云端校验队列"><md-icon>close</md-icon></md-icon-button>
+      </header>
+      <ul id="integrity-queue" class="integrity-queue" aria-label="校验任务" hidden></ul>
+      <div class="integrity-status" id="integrity-status" data-state="idle">
+        <span class="integrity-status-icon"><md-icon id="integrity-status-icon">fact_check</md-icon></span>
+        <div class="integrity-status-copy">
+          <strong id="integrity-summary" role="status" aria-live="polite">正在读取校验队列…</strong>
+          <span id="integrity-current" hidden></span>
+        </div>
+      </div>
+      <md-progress id="integrity-progress" type="linear" aria-label="云端校验进度" hidden></md-progress>
+      <div id="integrity-panel-repair" hidden></div>
+      <details class="integrity-details" id="integrity-details" open hidden>
+        <summary>
+          <span>逐文件结果</span>
+          <span class="integrity-count" id="integrity-count"></span>
+        </summary>
+        <ul class="integrity-files" id="integrity-files"></ul>
+      </details>
+    </md-card>
+
+    <md-dialog id="download-dialog" class="download-dialog">
+      <div slot="headline" id="download-dialog-title">创建下载任务</div>
+      <div slot="content" class="download-dialog-content">
+        <p class="download-dialog-work-title" id="download-dialog-work-title" hidden></p>
+        <div class="download-dialog-status">
+          <div>
+            <strong id="download-selection-count">0 个文件</strong>
+            <span id="download-selection-size">0 B</span>
+          </div>
+          <md-checkbox id="download-select-all" checked aria-label="选择全部文件"></md-checkbox>
+        </div>
+        <div class="download-ext-filters" id="download-ext-filters"></div>
+        <div class="download-file-tree" id="download-file-tree"></div>
+        <p class="download-dialog-note">下载使用 Range 分段、.part 续传与 XXH3-128 校验。暂停或中断后可以继续；取消会删除暂存文件和任务记录。</p>
+      </div>
+      <div slot="actions">
+        <md-button color="text" id="download-cancel">取消</md-button>
+        <md-button color="filled" id="download-create">
+          <md-icon slot="icon">download</md-icon>
+          开始下载
+        </md-button>
+      </div>
+    </md-dialog>
+
+    <div
+      id="files-dialog"
+      class="secondary-dialog files-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="files-headline"
+      hidden>
+      <div class="secondary-panel">
+        <header class="secondary-head">
+          <div class="secondary-title" id="files-headline">FILES</div>
+          <md-icon-button id="files-close-top" aria-label="关闭">
+            <md-icon>close</md-icon>
+          </md-icon-button>
+        </header>
+        <div class="secondary-body files-browser">
+          <div class="files-toolbar">
+            <md-icon-button id="files-back" aria-label="返回上一级">
+              <md-icon>arrow_back</md-icon>
+            </md-icon-button>
+            <nav class="files-breadcrumb" id="files-breadcrumb" aria-label="路径"></nav>
+            <span class="files-count" id="files-count"></span>
+          </div>
+          <div class="file-table">
+            <div class="file-head">
+              <span>名称</span>
+              <span>时长</span>
+              <span>修改日期</span>
+              <span aria-hidden="true"></span>
+            </div>
+            <div id="files-list"></div>
+          </div>
+          <div class="files-empty" id="files-empty" hidden></div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="player-dialog"
+      class="player-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="player-headline"
+      hidden>
+      <div class="player-ambient" id="player-ambient" aria-hidden="true"></div>
+      <header class="player-head">
+        <div id="player-headline">NOW PLAYING</div>
+        <div class="player-head-actions">
+          <md-icon-button id="player-favorite" class="fav-btn" size="medium" aria-label="收藏当前音频" aria-pressed="false">
+            <md-icon>star</md-icon>
+          </md-icon-button>
+          <md-icon-button id="player-browse" size="medium" aria-label="浏览文件">
+            <md-icon>folder_open</md-icon>
+          </md-icon-button>
+          <md-icon-button id="player-close-top" size="medium" aria-label="收起播放器">
+            <md-icon>keyboard_arrow_down</md-icon>
+          </md-icon-button>
+        </div>
+      </header>
+      <div class="player-body">
+        <div class="player-layout">
+          <div class="player-cover" id="player-cover-wrap">
+            <img id="player-cover" alt="" />
+            <div class="work-placeholder"><md-icon>headphones</md-icon></div>
+          </div>
+          <div class="player-main">
+            <div class="player-eyebrow" id="player-eyebrow"></div>
+            <h3 class="player-track" id="player-track"></h3>
+            <div class="player-work" id="player-work"><span class="player-work-track" id="player-work-track"></span></div>
+            <div
+              class="player-progress"
+              id="player-seek"
+              role="slider"
+              tabindex="0"
+              aria-label="播放进度"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="0">
+              <md-progress id="player-progress" type="linear" shape="wavy" value="0"></md-progress>
+              <svg class="wave-progress" id="player-wave" viewBox="0 0 600 14" preserveAspectRatio="none" aria-hidden="true">
+                <path class="wave-track"></path>
+                <path class="wave-active"></path>
+              </svg>
+            </div>
+            <div class="player-times">
+              <span id="player-time">0:00</span>
+              <span id="player-duration">0:00</span>
+            </div>
+            <div class="player-controls" id="player-controls">
+              <md-icon-button id="player-prev" size="large" color="tonal" aria-label="上一首">
+                <md-icon><span class="player-glyph">skip_previous</span></md-icon>
+              </md-icon-button>
+              <md-fab id="player-play" size="large" variant="primary" aria-label="播放" style="width:96px;height:96px;flex:0 0 96px">
+                <span slot="icon" class="play-morph" aria-hidden="true">
+                  <span class="play-tri"></span>
+                  <span class="pause-bars"><i></i><i></i></span>
+                </span>
+              </md-fab>
+              <md-icon-button id="player-next" size="large" color="tonal" aria-label="下一首">
+                <md-icon><span class="player-glyph">skip_next</span></md-icon>
+              </md-icon-button>
+            </div>
+            <div class="player-tools">
+              <md-icon-button id="player-back5" size="medium" aria-label="后退 5 秒">
+                <md-icon><span class="player-glyph">replay_5</span></md-icon>
+              </md-icon-button>
+              <md-icon-button id="player-mute-left" size="medium" aria-label="禁用左声道" title="禁用左声道" aria-pressed="false">
+                <md-icon><span class="player-glyph">earbud_left</span></md-icon>
+              </md-icon-button>
+              <md-icon-button id="player-mute-right" size="medium" aria-label="禁用右声道" title="禁用右声道" aria-pressed="false">
+                <md-icon><span class="player-glyph">earbud_right</span></md-icon>
+              </md-icon-button>
+              <md-icon-button id="player-forward5" size="medium" aria-label="快进 5 秒">
+                <md-icon><span class="player-glyph">forward_5</span></md-icon>
+              </md-icon-button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <audio id="player-audio" preload="metadata"></audio>
+    </div>
+
+    <div class="mini-player" id="mini-player" hidden>
+      <button class="mini-main" id="mini-expand" type="button" aria-label="展开播放器">
+        <span class="mini-cover" id="mini-cover-wrap">
+          <img id="mini-cover" alt="" />
+          <md-icon>headphones</md-icon>
+        </span>
+        <span class="mini-text">
+          <strong id="mini-track"></strong>
+          <span id="mini-work"></span>
+        </span>
+      </button>
+      <div class="mini-controls">
+        <md-icon-button id="mini-favorite" class="fav-btn" aria-label="收藏当前音频" aria-pressed="false">
+          <md-icon>star</md-icon>
+        </md-icon-button>
+        <md-icon-button id="mini-play" aria-label="播放/暂停">
+          <md-icon>play_arrow</md-icon>
+        </md-icon-button>
+        <md-icon-button id="mini-open" aria-label="展开播放器">
+          <md-icon>open_in_full</md-icon>
+        </md-icon-button>
+      </div>
+      <div class="mini-progress">
+        <md-progress id="mini-wave" type="linear" shape="wavy" value="0"></md-progress>
+        <svg class="wave-progress" id="mini-wave-svg" viewBox="0 0 600 14" preserveAspectRatio="none" aria-hidden="true">
+          <path class="wave-track"></path>
+          <path class="wave-active"></path>
+        </svg>
+      </div>
+    </div>
+
+    <md-dialog id="settings-dialog" class="settings-dialog">
+      <div slot="headline">设置</div>
+      <div slot="content" class="settings-content">
+        <div class="settings-section">
+          <md-select
+            id="theme-select"
+            label="界面主题"
+            color="outlined"
+            value="light"
+            clamp-menu-width
+            supporting-text="可切换暖纸浅色、夜墨深色或少女樱粉主题，选择后立即生效。">
+            <md-select-option value="light"><div slot="headline">暖纸浅色</div></md-select-option>
+            <md-select-option value="dark"><div slot="headline">夜墨深色</div></md-select-option>
+            <md-select-option value="pink"><div slot="headline">少女樱粉</div></md-select-option>
+          </md-select>
+        </div>
+
+        <md-divider></md-divider>
+
+        <div class="settings-section">
+          <md-text-field
+            id="scan-dir-field"
+            color="outlined"
+            label="收藏文件夹"
+            supporting-text="会自动进入外层包装文件夹查找 RJ；进入 RJ 文件夹后停止，不把里面嵌套的文件夹当作新作品。"></md-text-field>
+
+          <div class="settings-action-row">
+            <md-button color="filled" id="settings-save-scan">
+              <md-icon slot="icon">refresh</md-icon>
+              保存并扫描
+            </md-button>
+          </div>
+        </div>
+
+        <div class="settings-options">
+          <div class="settings-option">
+            <div class="settings-option-copy">
+              <span>扫描嵌套 RJ 文件夹</span>
+              <small>会进入外层的包装文件夹查找 RJ；发现 RJ 文件夹后立即停止，不再向内扫描。</small>
+            </div>
+            <md-switch id="nested-switch" aria-label="扫描嵌套 RJ 文件夹"></md-switch>
+          </div>
+          <div class="settings-option">
+            <div class="settings-option-copy">
+              <span>统计 RJ 内部大小和文件数</span>
+              <small>关闭后不遍历 RJ 内部，扫描最快；卡片上的大小和文件数会显示为未知。</small>
+            </div>
+            <md-switch id="sizes-switch" aria-label="统计 RJ 内部大小"></md-switch>
+          </div>
+        </div>
+
+        <md-divider></md-divider>
+
+        <div class="settings-section">
+          <md-select
+            id="proxy-mode-select"
+            label="主代理"
+            color="outlined"
+            value="auto"
+            clamp-menu-width
+            supporting-text="用于 API、目录树、元数据与云端哈希校验。">
+            <md-select-option value="auto"><div slot="headline">自动 / 跟随系统代理</div></md-select-option>
+            <md-select-option value="none"><div slot="headline">直连 / 不使用代理</div></md-select-option>
+            <md-select-option value="manual"><div slot="headline">手动填写</div></md-select-option>
+          </md-select>
+
+          <md-text-field
+            id="proxy-url-field"
+            color="outlined"
+            label="主代理地址"
+            class="hidden"
+            supporting-text="例如 http://127.0.0.1:7890"></md-text-field>
+
+          <md-select
+            id="download-proxy-mode-select"
+            label="文件下载代理"
+            color="outlined"
+            value="inherit"
+            clamp-menu-width
+            supporting-text="仅用于音频、视频与附件本体下载，不影响校验连接。">
+            <md-select-option value="inherit"><div slot="headline">跟随主代理设置</div></md-select-option>
+            <md-select-option value="auto"><div slot="headline">自动 / 跟随系统代理</div></md-select-option>
+            <md-select-option value="none"><div slot="headline">直连 / 不使用代理</div></md-select-option>
+            <md-select-option value="manual"><div slot="headline">手动填写</div></md-select-option>
+          </md-select>
+
+          <md-text-field
+            id="download-proxy-url-field"
+            color="outlined"
+            label="下载代理地址"
+            class="hidden"
+            supporting-text="例如 http://127.0.0.1:7890"></md-text-field>
+
+          <div class="settings-action-row">
+            <md-button color="filled" id="settings-save-proxy">保存代理设置</md-button>
+            <md-button color="tonal" id="test-connection">测试连接</md-button>
+          </div>
+          <div id="test-result" hidden></div>
+        </div>
+
+        <md-divider></md-divider>
+
+        <div class="settings-section" id="settings-concurrency-section">
+          <div class="settings-concurrency-grid">
+            <md-text-field
+              id="download-file-concurrency-field"
+              type="number"
+              min="1"
+              max="99"
+              step="1"
+              inputmode="numeric"
+              color="outlined"
+              label="单文件并发数"
+              value="1"
+              supporting-text="单个文件拆分为几段并发（1–99，默认 1）。"></md-text-field>
+
+            <md-text-field
+              id="download-concurrency-field"
+              type="number"
+              min="1"
+              max="99"
+              step="1"
+              inputmode="numeric"
+              color="outlined"
+              label="总并发数"
+              value="2"
+              supporting-text="全队列同时下载的连接上限（1–99，默认 2）。"></md-text-field>
+          </div>
+
+          <div class="settings-action-row">
+            <md-button color="filled" id="settings-save-concurrency">保存并发设置</md-button>
+          </div>
+        </div>
+
+        <md-divider></md-divider>
+
+        <div class="settings-pairing hidden" id="settings-pairing">
+          <div class="settings-pairing-head">
+            <span>设备配对码</span>
+            <code id="pairing-code">------</code>
+          </div>
+          <p id="pairing-hint">在要配对的设备上输入这 6 位数字。</p>
+          <md-button color="outlined" id="pairing-refresh">生成新配对码</md-button>
+        </div>
+
+        <div class="settings-devices hidden" id="settings-devices">
+          <div class="settings-devices-head">
+            <span>已配对设备</span>
+            <span id="device-count">0</span>
+          </div>
+          <md-list id="device-list"></md-list>
+          <p class="settings-devices-empty" id="device-empty">还没有其他设备配对。</p>
+        </div>
+
+        <md-button color="text" id="logout-device">退出此设备</md-button>
+
+        <div class="settings-cache">
+          <div class="settings-cache-copy">
+            <div class="settings-cache-head">
+              <span>软件缓存</span>
+              <span class="settings-cache-size" id="data-size">—</span>
+            </div>
+            <code id="data-dir">data</code>
+          </div>
+          <md-button color="text" id="open-data">打开</md-button>
+        </div>
+      </div>
+      <div slot="actions">
+        <md-button color="text" id="settings-close">关闭</md-button>
+      </div>
+    </md-dialog>
+
+    <div id="files-browser-holder" hidden></div>
+  </body>
+</html>
+
+
+

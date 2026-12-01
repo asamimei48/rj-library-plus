@@ -1,2 +1,77 @@
-# rj-library-plus
-基于 Material 3 的本地音声库管理工具：封面墙、流式播放与声道控制、单轨收藏、多段断点下载及云端 XXH3-128 校验修复。Local audio library &amp; Material 3 web player for Windows: metadata/cover sync with asmr.one, HTTP Range streaming, channel mute, track favorites, multi-segment concurrent downloads, and XXH3-128 integrity repair.
+# rj-library+
+
+> 版本 `0.1.0` · 本地音声库管理、流式播放与校验下载工具
+
+自动扫描本地的 `RJ` 作品文件夹与压缩包（`.zip` / `.7z` / `.rar`），从 [asmr.one](https://asmr.one) 拉取并缓存封面、社团、声优与标签信息，在浏览器中提供封面墙浏览、文件管理、音频播放、单轨收藏、多段并发下载及云端哈希校验修复。
+
+---
+
+## 核心功能
+
+- **封面墙与本地整理**：支持嵌套目录扫描与同 RJ 多版本/重复条目提示，自动在后台补全元数据与主封面；支持按 RJ 号、标题、社团、声优、标签检索排序，提供浅色 / 深色 / 粉色三套 Material 3 主题。
+- **在线流式播放**：通过 HTTP `Range` 分片读取已解压 RJ 文件夹内的本地音频（支持多级子目录浏览，压缩包需解压后播放），不中断浏览即可切出底部播放条或全屏播放；支持快进/快退、**左/右声道单独静音**与锁屏媒体控制。
+- **单条音频收藏**：可在文件列表、底部播放条与播放页收藏单条音轨，并在「音频收藏」页按作品分组集中播放。
+- **多线程分段下载**：输入 RJ 号即可查询云端目录并按扩展名/文件筛选下载；支持独立设置**单文件并发数**与**总并发数**（`1–99`）、分段独立进度展示、`.part.s*` 断点续传与取消清理，全部通过 `XXH3-128` 校验后才移入正式目录。
+- **云端完整性校验与修复**：支持按作品排队对比云端目录、文件大小与 `XXH3-128` 哈希，发现缺失或损坏文件后可一键自动下载修复。
+- **局域网访问**：支持电脑主机管理、手机/平板同 Wi-Fi 配对浏览与收听（设置与本地文件定位仅限运行服务的主机操作）。
+
+---
+
+## 快速开始
+
+环境要求：**Windows + Python 3**（推荐 Python 3.13，无需安装 Node.js）。首次启动脚本会自动按 `requirements.txt` 安装依赖（`xxhash`）。
+
+1. **本机使用**：双击 `start.bat`，浏览器会自动打开 `http://127.0.0.1:8777/`（端口占用时自动顺延，以终端输出为准）。
+2. **局域网访问**：双击 `start-lan.bat`（监听 `0.0.0.0`），手机连接同一 Wi-Fi 打开终端打印的 `lan` 地址，并输入控制台显示的 6 位配对码即可登录。
+   - 若手机无法访问，可用管理员 PowerShell 放行防火墙端口：
+     ```powershell
+     New-NetFirewallRule -DisplayName "RJ Library 8777" -Direction Inbound `
+       -Protocol TCP -LocalPort 8777 -Action Allow -Profile Private
+     ```
+3. **命令行参数**：如需指定端口或不自动打开浏览器，可直接运行：
+   ```bat
+   py -3 server.py --port 8777 --no-open
+   ```
+
+默认扫描目录为 `C:\Users\<用户名>\Downloads`，可在页面左上角路径栏或右上角「设置」中修改。
+
+---
+
+## 设置与数据目录
+
+- **网络与代理**：主代理用于 API 与云端哈希校验，文件下载支持单独配置直连或代理（均为自动跟随系统 / 直连 / 手动地址三种模式），修改后可点击「测试连接」验证。
+- **下载并发**：在「设置」中可分别填写单文件并发数与总并发数（`1–99`），点击保存立即生效。
+- **本地数据**：运行时会自动生成 `data/` 目录（已被 `.gitignore` 忽略），保存 `cache.json`（元数据）、`covers/`（封面）、`config.json`（配置）、`auth.json`（配对设备）、`favorites.json`（音频收藏）及 `downloads.json` / `integrity.json`（下载与校验历史）。
+  - 仅重建资料缓存：关闭服务后删除 `data/cache.json` 和 `data/covers/`。
+
+---
+
+## 目录结构
+
+```text
+rj-library-plus0.1/
+├─ start.bat              本机启动脚本
+├─ start-lan.bat          局域网模式启动脚本
+├─ server.py              本地 Web 服务与 API
+├─ downloader.py          多段并发下载引擎与断点续传
+├─ integrity.py           XXH3-128 与云端完整性校验
+├─ requirements.txt       Python 依赖
+├─ tests/                 单元测试
+└─ web/                   前端静态资源（含 Material Web 3 & Lit）
+```
+
+---
+
+## 常见问题
+
+- **双击闪退**：确认已安装 Python 3 且终端可执行 `py -3 --version`。
+- **标题或封面拉取失败**：打开「设置」点击「测试连接」，确认网络或代理可正常访问 `asmr.one`。
+- **界面无法打开**：查看终端窗口实际绑定的端口号（`8777` 被占用时会自动切换到 `8778+`）。
+
+---
+
+## 说明与许可证
+
+本工具用于整理与播放个人本地音声收藏，使用云端查询与下载功能时请遵守相应服务条款并确认拥有合法权限。
+
+项目源码采用 [MIT 许可证](LICENSE)，随附的 Material Web、Lit 及字体按各自许可证分发，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
