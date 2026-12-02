@@ -36,8 +36,8 @@
       })()
     </script>
 
-    <link rel="stylesheet" href="/tokens.css" />
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/tokens.css?v=20261202" />
+    <link rel="stylesheet" href="/style.css?v=20261202-2" />
 
     <script type="importmap">
       {
@@ -54,7 +54,7 @@
         }
       }
     </script>
-    <script type="module" src="/app.js"></script>
+    <script type="module" src="/app.js?v=20261202-2"></script>
   </head>
 
   <body>
@@ -103,6 +103,9 @@
           </md-icon-button>
           <md-icon-button id="theme-toggle" aria-label="切换明暗主题">
             <md-icon id="theme-icon">dark_mode</md-icon>
+          </md-icon-button>
+          <md-icon-button id="sleep-timer-trigger" aria-label="睡眠定时" aria-haspopup="dialog" title="睡眠定时">
+            <md-icon>schedule</md-icon>
           </md-icon-button>
           <md-icon-button id="settings-trigger" aria-label="设置">
             <md-icon>settings</md-icon>
@@ -233,6 +236,15 @@
           </div>
         </md-card>
         <div class="download-task-list" id="download-task-list"></div>
+        <nav class="pager list-pager" id="downloads-pager" aria-label="下载任务分页" hidden>
+          <md-icon-button id="downloads-prev" aria-label="上一页">
+            <md-icon>chevron_left</md-icon>
+          </md-icon-button>
+          <span class="pager-label" id="downloads-pager-label"></span>
+          <md-icon-button id="downloads-next" aria-label="下一页">
+            <md-icon>chevron_right</md-icon>
+          </md-icon-button>
+        </nav>
         <div class="empty-state downloads-empty" id="downloads-empty" hidden>
           <div class="empty-icon"><md-icon>cloud_download</md-icon></div>
           <h2>还没有下载任务</h2>
@@ -260,6 +272,15 @@
           </div>
         </div>
         <div class="favorites-list" id="favorites-list"></div>
+        <nav class="pager list-pager" id="favorites-pager" aria-label="音频收藏分页" hidden>
+          <md-icon-button id="favorites-prev" aria-label="上一页">
+            <md-icon>chevron_left</md-icon>
+          </md-icon-button>
+          <span class="pager-label" id="favorites-pager-label"></span>
+          <md-icon-button id="favorites-next" aria-label="下一页">
+            <md-icon>chevron_right</md-icon>
+          </md-icon-button>
+        </nav>
         <div class="empty-state downloads-empty" id="favorites-empty" hidden>
           <div class="empty-icon"><md-icon>star</md-icon></div>
           <h2>还没有收藏的单条音频</h2>
@@ -398,6 +419,9 @@
       <header class="player-head">
         <div id="player-headline">NOW PLAYING</div>
         <div class="player-head-actions">
+          <md-icon-button id="player-subtitles" aria-label="字幕" aria-haspopup="dialog" hidden>
+            <md-icon>subtitles</md-icon>
+          </md-icon-button>
           <md-icon-button id="player-favorite" class="fav-btn" size="medium" aria-label="收藏当前音频" aria-pressed="false">
             <md-icon>star</md-icon>
           </md-icon-button>
@@ -472,36 +496,68 @@
       <audio id="player-audio" preload="metadata"></audio>
     </div>
 
-    <div class="mini-player" id="mini-player" hidden>
-      <button class="mini-main" id="mini-expand" type="button" aria-label="展开播放器">
-        <span class="mini-cover" id="mini-cover-wrap">
-          <img id="mini-cover" alt="" />
-          <md-icon>headphones</md-icon>
-        </span>
-        <span class="mini-text">
-          <strong id="mini-track"></strong>
-          <span id="mini-work"></span>
-        </span>
-      </button>
-      <div class="mini-controls">
-        <md-icon-button id="mini-favorite" class="fav-btn" aria-label="收藏当前音频" aria-pressed="false">
-          <md-icon>star</md-icon>
-        </md-icon-button>
-        <md-icon-button id="mini-play" aria-label="播放/暂停">
-          <md-icon>play_arrow</md-icon>
-        </md-icon-button>
-        <md-icon-button id="mini-open" aria-label="展开播放器">
-          <md-icon>open_in_full</md-icon>
-        </md-icon-button>
-      </div>
-      <div class="mini-progress">
-        <md-progress id="mini-wave" type="linear" shape="wavy" value="0"></md-progress>
-        <svg class="wave-progress" id="mini-wave-svg" viewBox="0 0 600 14" preserveAspectRatio="none" aria-hidden="true">
-          <path class="wave-track"></path>
-          <path class="wave-active"></path>
-        </svg>
+    <div class="mini-player-anchor" id="mini-player-anchor" hidden>
+      <div class="player-caption" id="player-caption" hidden></div>
+      <div class="mini-player" id="mini-player">
+        <button class="mini-main" id="mini-expand" type="button" aria-label="展开播放器">
+          <span class="mini-cover" id="mini-cover-wrap">
+            <img id="mini-cover" alt="" />
+            <md-icon>headphones</md-icon>
+          </span>
+          <span class="mini-text">
+            <strong id="mini-track"></strong>
+            <span id="mini-work"></span>
+          </span>
+        </button>
+        <div class="mini-controls">
+          <md-icon-button id="mini-subtitles" aria-label="字幕" aria-haspopup="dialog" hidden>
+            <md-icon>subtitles</md-icon>
+          </md-icon-button>
+          <md-icon-button id="mini-favorite" class="fav-btn" aria-label="收藏当前音频" aria-pressed="false">
+            <md-icon>star</md-icon>
+          </md-icon-button>
+          <md-icon-button id="mini-play" aria-label="播放/暂停">
+            <md-icon>play_arrow</md-icon>
+          </md-icon-button>
+          <md-icon-button id="mini-open" aria-label="展开播放器">
+            <md-icon>open_in_full</md-icon>
+          </md-icon-button>
+        </div>
+        <div class="mini-progress">
+          <md-progress id="mini-wave" type="linear" shape="wavy" value="0"></md-progress>
+          <svg class="wave-progress" id="mini-wave-svg" viewBox="0 0 600 14" preserveAspectRatio="none" aria-hidden="true">
+            <path class="wave-track"></path>
+            <path class="wave-active"></path>
+          </svg>
+        </div>
       </div>
     </div>
+
+    <md-dialog id="subtitle-dialog" class="subtitle-dialog">
+      <div slot="headline">字幕</div>
+      <div slot="content" class="subtitle-options">
+        <md-select id="subtitle-track" label="字幕轨道" color="outlined"></md-select>
+        <p id="subtitle-status" role="status" hidden></p>
+      </div>
+      <div slot="actions">
+        <md-button id="subtitle-close" color="text">完成</md-button>
+      </div>
+    </md-dialog>
+
+    <md-dialog id="sleep-timer-dialog" class="sleep-timer-dialog">
+      <div slot="headline">睡眠定时</div>
+      <div slot="content" class="sleep-timer-content">
+        <p>倒计时（小时 : 分钟）</p>
+        <div class="sleep-timer-picker-wrap">
+          <md-time-picker id="sleep-timer-picker" format="24" value="00:30"></md-time-picker>
+        </div>
+      </div>
+      <div slot="actions">
+        <md-button id="sleep-timer-stop" color="text" hidden>停止定时</md-button>
+        <md-button id="sleep-timer-cancel" color="text">取消</md-button>
+        <md-button id="sleep-timer-confirm" color="filled">确定</md-button>
+      </div>
+    </md-dialog>
 
     <md-dialog id="settings-dialog" class="settings-dialog">
       <div slot="headline">设置</div>

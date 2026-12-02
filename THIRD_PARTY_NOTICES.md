@@ -14,4 +14,6 @@
 
 Material 的 [progress.js](web/vendor/material/indicators/progress.js) 在 RJ 音声库中调整了进度轨道、波形的缩放方式和过渡样式。
 
+Material 的 [time-picker.js](web/vendor/material/pickers/time-picker.js) 在 RJ 音声库中补充了 24 小时表盘和键盘选时。
+
 Material Symbols Outlined 版权所有，Copyright 2026 Google LLC。

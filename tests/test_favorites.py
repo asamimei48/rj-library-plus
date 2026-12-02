@@ -13,6 +13,48 @@ import server
 
 
 class FavoritesTest(unittest.TestCase):
+    def test_public_favorites_paginates_works(self):
+        items = [
+            {
+                "rj": f"RJ{index:06d}",
+                "path": "a.mp3",
+                "name": "a.mp3",
+                "addedAt": index,
+            }
+            for index in range(30)
+        ]
+        with (
+            patch.object(server, "_favorites", items),
+            patch.object(server, "cache", {"works": {}}, create=True),
+            patch.object(server, "rj_folder", lambda _rj: None),
+            patch.object(server, "_cover_url_for", lambda _rj: None),
+        ):
+            first = server.public_favorites(1, 24)
+            second = server.public_favorites(2, 24)
+            clamped = server.public_favorites(99, 24)
+
+        self.assertEqual(first["count"], 30)
+        self.assertEqual(first["pagination"], {
+            "page": 1,
+            "pageSize": 24,
+            "pages": 2,
+            "total": 30,
+            "totalTracks": 30,
+        })
+        self.assertEqual(len(first["works"]), 24)
+        self.assertEqual(first["works"][0]["rj"], "RJ000029")
+        self.assertEqual(first["works"][-1]["rj"], "RJ000006")
+        self.assertEqual(len(first["works"][0]["tracks"]), 1)
+        self.assertNotIn("_folder", first["works"][0])
+
+        self.assertEqual(len(second["works"]), 6)
+        self.assertEqual(second["works"][0]["rj"], "RJ000005")
+        self.assertEqual(second["works"][-1]["rj"], "RJ000000")
+        self.assertEqual(len(second["works"][-1]["tracks"]), 1)
+
+        self.assertEqual(clamped["pagination"]["page"], 2)
+        self.assertEqual(len(clamped["works"]), 6)
+
     def test_toggle_list_group_natural_order_and_persistence(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

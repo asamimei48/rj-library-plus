@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import codecs
 import hashlib
 import hmac
 import json
@@ -43,6 +44,7 @@ from downloader import (
     clamp_download_concurrency, clamp_file_concurrency, inspect_route,
 )
 from integrity import IntegrityQueue, plan_repair
+from subtitles import SUBTITLE_EXTS, matching_subtitles, read_subtitle
 
 # Windows 控制台可能不是 UTF-8，避免中文日志直接抛 UnicodeEncodeError。
 for _stream in (sys.stdout, sys.stderr):
@@ -87,6 +89,13 @@ AUDIO_MIME = {
     ".aif": "audio/aiff",
     ".alac": "audio/mp4",
     ".mp4": "audio/mp4",
+}
+PREVIEW_MIME = {
+    ".txt": "text/plain",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg",
+    ".png": "image/png", ".apng": "image/apng", ".gif": "image/gif",
+    ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon",
+    ".avif": "image/avif", ".svg": "image/svg+xml", ".tif": "image/tiff", ".tiff": "image/tiff",
 }
 META_TTL = 7 * 24 * 3600
 FAIL_TTL = 6 * 3600
@@ -237,7 +246,7 @@ def save_favorites() -> None:
     atomic_write(FAVORITES_PATH, data)
 
 
-def public_favorites() -> dict:
+def public_favorites(page: int = 1, page_size: int = 24) -> dict:
     with _favorites_lock:
         items = [dict(item) for item in _favorites]
 
@@ -257,23 +266,6 @@ def public_favorites() -> dict:
         title = (meta or {}).get("title") or rj
         circle = ((meta or {}).get("circle") or {}).get("name") or ""
         cover = _cover_url_for(rj)
-
-        ordered = sorted(tracks, key=lambda row: natural_sort_key(row["path"]))
-        enriched_tracks = []
-        for row in ordered:
-            rel_path = row["path"]
-            parent = PurePosixPath(rel_path).parent.as_posix()
-            folder_label = "" if parent == "." else parent
-            exists = bool(folder and (folder / PurePosixPath(rel_path)).is_file())
-            enriched_tracks.append({
-                "rj": rj,
-                "path": rel_path,
-                "name": row.get("name") or PurePosixPath(rel_path).name,
-                "folder": folder_label,
-                "addedAt": int(row.get("addedAt") or 0),
-                "exists": exists,
-                "url": "/api/stream?" + urllib.parse.urlencode({"rj": rj, "path": rel_path}),
-            })
         works.append({
             "rj": rj,
             "title": title,
@@ -282,14 +274,67 @@ def public_favorites() -> dict:
             "available": folder is not None,
             "meta": {"title": title, "circle": {"name": circle}},
             "latestAt": latest_by_rj.get(rj, 0),
-            "tracks": enriched_tracks,
+            "_folder": folder,
+            "_tracks": sorted(tracks, key=lambda row: natural_sort_key(row["path"])),
         })
 
     works.sort(key=lambda w: (w["latestAt"], w["rj"]), reverse=True)
-    return {"ok": True, "count": len(items), "items": items, "works": works}
+
+    try:
+        page = int(page or 1)
+        page_size = int(page_size or 24)
+    except (TypeError, ValueError):
+        page, page_size = 1, 24
+    page_size = max(1, min(100, page_size))
+    pages = max(1, (len(works) + page_size - 1) // page_size)
+    page = max(1, min(page, pages))
+    start = (page - 1) * page_size
+    page_works = works[start:start + page_size]
+
+    # Only touch the filesystem for tracks on the requested page.
+    for work in page_works:
+        folder = work.pop("_folder")
+        ordered = work.pop("_tracks")
+        enriched_tracks = []
+        for row in ordered:
+            rel_path = row["path"]
+            parent = PurePosixPath(rel_path).parent.as_posix()
+            folder_label = "" if parent == "." else parent
+            exists = bool(folder and (folder / PurePosixPath(rel_path)).is_file())
+            enriched_tracks.append({
+                "rj": work["rj"],
+                "path": rel_path,
+                "name": row.get("name") or PurePosixPath(rel_path).name,
+                "folder": folder_label,
+                "addedAt": int(row.get("addedAt") or 0),
+                "exists": exists,
+                "url": "/api/stream?" + urllib.parse.urlencode({"rj": work["rj"], "path": rel_path}),
+            })
+        work["tracks"] = enriched_tracks
+
+    return {
+        "ok": True,
+        "count": len(items),
+        "items": items,
+        "works": page_works,
+        "pagination": {
+            "page": page,
+            "pageSize": page_size,
+            "pages": pages,
+            "total": len(works),
+            "totalTracks": len(items),
+        },
+    }
 
 
-def toggle_favorite(rj: str, path: str, name: str = "", favorite: bool | None = None) -> dict:
+def toggle_favorite(
+    rj: str,
+    path: str,
+    name: str = "",
+    favorite: bool | None = None,
+    page: int = 1,
+    page_size: int = 24,
+) -> dict:
     rj_norm = str(rj or "").strip().upper()
     if not RJ_FULL_RE.fullmatch(rj_norm):
         raise ValueError("RJ 号格式不正确")
@@ -313,7 +358,7 @@ def toggle_favorite(rj: str, path: str, name: str = "", favorite: bool | None = 
             _favorites.pop(idx)
         save_favorites()
     log(f"favorite {'added' if want else 'removed'} rj={rj_norm} path={rel_path}")
-    return {"favorited": want, **public_favorites()}
+    return {"favorited": want, **public_favorites(page, page_size)}
 
 
 def load_integrity() -> None:
@@ -1537,6 +1582,7 @@ def list_files(rj: str, rel: str = "") -> dict:
             continue
         ext = "" if is_dir else Path(entry.name).suffix.lower()
         is_audio = (not is_dir) and ext in AUDIO_EXTS
+        file_query = urllib.parse.urlencode({"rj": rj.upper(), "path": item_rel})
         entries.append({
             "name": entry.name,
             "path": item_rel,
@@ -1544,10 +1590,8 @@ def list_files(rj: str, rel: str = "") -> dict:
             "size": None if is_dir else int(stat.st_size),
             "mtime": float(stat.st_mtime),
             "ext": ext.lstrip("."),
-            "url": (
-                "/api/stream?" + urllib.parse.urlencode({"rj": rj.upper(), "path": item_rel})
-                if is_audio else None
-            ),
+            "url": "/api/stream?" + file_query if is_audio else None,
+            "previewUrl": "/api/preview?" + file_query if ext in PREVIEW_MIME else None,
         })
 
     entries.sort(key=lambda item: (item["kind"] != "folder", natural_sort_key(item["name"])))
@@ -1565,6 +1609,22 @@ def list_files(rj: str, rel: str = "") -> dict:
         "parent": parent,
         "entries": entries,
     }
+
+
+def text_preview_charset(path: Path) -> str:
+    with path.open("rb") as stream:
+        sample = stream.read(32768)
+    if sample.startswith(codecs.BOM_UTF16_LE):
+        return "utf-16le"
+    if sample.startswith(codecs.BOM_UTF16_BE):
+        return "utf-16be"
+    for decoder, charset in (("utf-8", "utf-8"), ("cp932", "shift_jis"), ("gb18030", "gb18030")):
+        try:
+            codecs.getincrementaldecoder(decoder)().decode(sample, final=len(sample) < 32768)
+        except UnicodeDecodeError:
+            continue
+        return charset
+    return "utf-8"
 
 
 def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
@@ -1608,9 +1668,14 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "RJLibrary/1.0"
     protocol_version = "HTTP/1.1"
 
-    def handle_one_request(self):
+    def parse_request(self):
+        self._request_started = None
+        ok = super().parse_request()
+        # Start the handler timer after the request line/headers are read.
+        # Starting it in handle_one_request() would include keep-alive idle
+        # time and make trivial API calls look like they take seconds.
         self._request_started = time.perf_counter()
-        super().handle_one_request()
+        return ok
 
     def log_request(self, code="-", size="-"):
         try:
@@ -1798,9 +1863,16 @@ class Handler(BaseHTTPRequestHandler):
                 if download_manager is None:
                     self._error("下载管理器尚未启动", 503)
                 elif path == "/api/downloads/completed":
-                    self._json({"ok": True, "tasks": download_manager.completed_downloads()})
+                    self._json({"ok": True, **download_manager.completion_snapshot()})
                 else:
-                    self._json(_decorate_download_payload(download_manager.list_tasks()))
+                    try:
+                        page = int(query.get("page", ["1"])[0])
+                        page_size = int(query.get("page_size", ["24"])[0])
+                    except ValueError:
+                        page, page_size = 1, 24
+                    self._json(_decorate_download_payload(
+                        download_manager.list_tasks(page, page_size)
+                    ))
             elif path == "/api/integrity":
                 if integrity_queue is None:
                     self._error("云端校验服务尚未启动", 503)
@@ -1860,10 +1932,19 @@ class Handler(BaseHTTPRequestHandler):
                 ))
             elif path == "/api/files":
                 self._serve_files(query)
+            elif path == "/api/subtitles":
+                self._serve_subtitles(query)
             elif path == "/api/favorites":
-                self._json(public_favorites())
+                try:
+                    page = int(query.get("page", ["1"])[0])
+                    page_size = int(query.get("page_size", ["24"])[0])
+                except ValueError:
+                    page, page_size = 1, 24
+                self._json(public_favorites(page, page_size))
             elif path == "/api/stream":
                 self._serve_stream(query)
+            elif path == "/api/preview":
+                self._serve_stream(query, preview=True)
             elif path.startswith("/api/work/"):
                 rj = path[len("/api/work/"):].strip("/").upper()
                 if not RJ_FULL_RE.match(rj):
@@ -1992,9 +2073,45 @@ class Handler(BaseHTTPRequestHandler):
         rel = (query.get("path", [""])[0] or "").strip()
         self._json(list_files(rj, rel))
 
-    def _serve_stream(self, query: dict):
+    def _serve_subtitles(self, query: dict):
         rj = (query.get("rj", [""])[0] or "").strip().upper()
-        rel = (query.get("path", [""])[0] or "").strip()
+        if not RJ_FULL_RE.fullmatch(rj):
+            self._error("RJ 号格式不正确", 400)
+            return
+        root = rj_folder(rj)
+        if root is None:
+            self._error("这个作品没有可浏览的文件夹", 404)
+            return
+        reading = "subtitle" in query
+        rel = query.get("subtitle" if reading else "audio", [""])[0]
+        try:
+            path = safe_child(root, rel)
+        except (ValueError, PermissionError, RuntimeError):
+            self._error("路径不合法", 403)
+            return
+        extensions = SUBTITLE_EXTS if reading else AUDIO_EXTS
+        if path.suffix.lower() not in extensions:
+            self._error("不支持此文件类型", 400)
+            return
+        if not path.is_file():
+            self._error("文件不存在", 404)
+            return
+        try:
+            result = {"cues": read_subtitle(path)} if reading else {"tracks": matching_subtitles(root, path)}
+        except UnicodeError:
+            self._error("无法识别字幕编码", 422)
+            return
+        except ValueError as exc:
+            self._error(str(exc), 422)
+            return
+        except OSError:
+            self._error("无法读取字幕文件", 404)
+            return
+        self._json(result)
+
+    def _serve_stream(self, query: dict, *, preview: bool = False):
+        rj = (query.get("rj", [""])[0] or "").strip().upper()
+        rel = query.get("path", [""])[0]
         if not RJ_FULL_RE.match(rj):
             self._error("RJ 号格式不正确", 400)
             return
@@ -2011,9 +2128,12 @@ class Handler(BaseHTTPRequestHandler):
             self._error("文件不存在", 404)
             return
         ext = target.suffix.lower()
-        if ext not in AUDIO_EXTS:
-            self._error("只允许播放音频文件", 403)
+        mime = (PREVIEW_MIME if preview else AUDIO_MIME).get(ext)
+        if mime is None:
+            self._error("只允许预览 TXT 和图片" if preview else "只允许播放音频文件", 403)
             return
+        if ext == ".txt":
+            mime += "; charset=" + text_preview_charset(target)
 
         size = target.stat().st_size
         rng = parse_range(self.headers.get("Range"), size)
@@ -2028,11 +2148,13 @@ class Handler(BaseHTTPRequestHandler):
         length = max(0, end - start + 1)
 
         self.send_response(206 if partial else 200)
-        self.send_header("Content-Type", AUDIO_MIME.get(ext, "application/octet-stream"))
+        self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if ext == ".svg":
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header(
@@ -2328,11 +2450,18 @@ class Handler(BaseHTTPRequestHandler):
         if favorite is not None:
             favorite = bool(favorite)
         try:
+            page = int(data.get("page") or 1)
+            page_size = int(data.get("page_size") or 24)
+        except (TypeError, ValueError):
+            page, page_size = 1, 24
+        try:
             result = toggle_favorite(
                 str(data.get("rj") or ""),
                 str(data.get("path") or ""),
                 str(data.get("name") or ""),
                 favorite=favorite,
+                page=page,
+                page_size=page_size,
             )
         except ValueError as exc:
             self._error(str(exc), 400)

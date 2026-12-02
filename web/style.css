@@ -267,7 +267,7 @@ md-app-bar::part(elevation) {
 .appbar-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   margin-inline-end: max(0px, calc(var(--page-gutter) - 8px));
   padding-inline-end: 0;
 }
@@ -610,6 +610,10 @@ md-switch {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .list-pager {
+    grid-template-columns: 40px minmax(0, 1fr) 40px;
   }
 }
 
@@ -1659,6 +1663,10 @@ body.has-mini .secondary-panel {
   background: var(--md-sys-color-surface-container-low);
 }
 
+a.file-row {
+  text-decoration: none;
+}
+
 .file-row:focus-visible {
   outline: 2px solid var(--md-sys-color-secondary);
   outline-offset: -2px;
@@ -1818,12 +1826,17 @@ body.has-mini .secondary-panel {
   margin-block-start: 24px;
 }
 
-.mini-player {
+.mini-player-anchor {
   position: fixed;
   left: 50%;
   bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   z-index: 10000;
   width: min(720px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.mini-player {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px 12px;
@@ -1834,23 +1847,149 @@ body.has-mini .secondary-panel {
   background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 94%, transparent);
   backdrop-filter: blur(18px) saturate(1.2);
   box-shadow: 0 20px 50px -18px rgba(0, 0, 0, 0.55);
-  transform: translateX(-50%);
+  pointer-events: auto;
 }
 
 @keyframes mini-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 12px);
+    transform: translateY(12px);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: translateY(0);
   }
 }
 
-.mini-player:not([hidden]) {
+.mini-player[inert] {
+  visibility: hidden;
+}
+
+.mini-player:not([inert]) {
   animation: mini-in var(--md-sys-motion-duration-medium2, 250ms)
     var(--md-sys-motion-easing-emphasized-decelerate, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.player-caption {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + 8px);
+  max-block-size: min(32dvh, 10rem);
+  max-inline-size: 640px;
+  margin-inline: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: color-mix(in srgb, var(--md-sys-color-inverse-surface) 92%, transparent);
+  color: var(--md-sys-color-inverse-on-surface);
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  font-family: var(--md-sys-typescale-body-large-font);
+  font-size: var(--md-sys-typescale-body-large-size);
+  font-weight: var(--md-sys-typescale-body-large-weight);
+  line-height: var(--md-sys-typescale-body-large-line-height);
+  letter-spacing: var(--md-sys-typescale-body-large-tracking);
+  scrollbar-width: thin;
+}
+
+.player-caption:empty {
+  visibility: hidden;
+}
+
+.subtitle-dialog {
+  --md-dialog-container-max-width: min(400px, calc(100% - 48px));
+}
+
+.subtitle-options {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+}
+
+.subtitle-options md-select {
+  width: 100%;
+}
+
+.subtitle-options p {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--md-sys-typescale-body-medium-font);
+  font-size: var(--md-sys-typescale-body-medium-size);
+  font-weight: var(--md-sys-typescale-body-medium-weight);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+  letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+}
+
+.sleep-timer-dialog {
+  --md-dialog-container-color: var(--md-sys-color-surface-container-high);
+  --md-dialog-container-min-width: 0px;
+  --md-dialog-container-max-width: min(328px, calc(100% - 48px));
+  --md-dialog-container-max-height: min(640px, calc(100% - 48px));
+  width: min(328px, calc(100% - 48px));
+}
+
+.sleep-timer-content {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  justify-items: center;
+  /* M3: 16dp between the dialog title and its body. */
+  padding-block-start: 16px !important;
+}
+
+.sleep-timer-content p {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--md-sys-typescale-body-medium-font);
+  font-size: var(--md-sys-typescale-body-medium-size);
+  font-weight: var(--md-sys-typescale-body-medium-weight);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+  letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+}
+
+.sleep-timer-picker-wrap {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.sleep-timer-content md-time-picker {
+  display: block;
+  flex: 0 0 256px;
+  width: 256px;
+  max-width: 100%;
+  margin: 0;
+}
+
+@media (max-width: 359px) {
+  .sleep-timer-dialog {
+    --md-dialog-container-max-width: min(328px, calc(100% - 16px));
+    width: min(328px, calc(100% - 16px));
+  }
+
+  .sleep-timer-content {
+    padding-inline: 16px !important;
+  }
+}
+
+@media (max-height: 600px) {
+  .sleep-timer-content {
+    padding-block-start: 8px !important;
+    padding-inline: 16px !important;
+  }
+
+  .sleep-timer-content md-time-picker {
+    --md-time-picker-bottom-padding: 16px;
+  }
+
+  .sleep-timer-content p {
+    display: none;
+  }
 }
 
 .mini-main {
@@ -1920,7 +2059,7 @@ body.has-mini .secondary-panel {
 .mini-controls {
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 4px;
 }
 
 .mini-controls md-icon-button {
@@ -1940,8 +2079,7 @@ body.has-mini .secondary-panel {
 }
 
 @media (max-width: 599px) {
-  .mini-player {
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  .mini-player-anchor {
     width: calc(100vw - 16px);
   }
 
@@ -2853,6 +2991,10 @@ body.has-mini .secondary-panel {
   .appbar-actions {
     gap: 0;
     margin-inline-end: 0;
+  }
+
+  .appbar-actions md-icon-button {
+    width: 34px;
   }
 
   .wordmark {
@@ -3896,7 +4038,7 @@ md-button-group#player-controls {
   --md-elevated-card-container-shape: var(--md-sys-shape-corner-large);
 }
 
-body:has(.mini-player:not([hidden])) .integrity-panel {
+body.has-mini .integrity-panel {
   bottom: calc(112px + env(safe-area-inset-bottom, 0px));
 }
 
@@ -5268,7 +5410,7 @@ details[open] > summary .disclosure-chevron {
     max-height: 58dvh;
   }
 
-  body:has(.mini-player:not([hidden])) .integrity-panel {
+  body.has-mini .integrity-panel {
     bottom: calc(104px + env(safe-area-inset-bottom, 0px));
   }
 }

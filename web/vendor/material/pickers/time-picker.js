@@ -1,3 +1,4 @@
+// Modified in RJ Library for a 24-hour dial and keyboard selection.
 import { html, css, LitElement, nothing } from 'lit'
 import { classMap } from 'lit/directives/class-map.js'
 
@@ -50,7 +51,7 @@ export class TimePicker extends LitElement {
 
   renderHeader() {
     const { h, m } = this._parsedTime
-    let displayHour = h
+    let displayHour = this.format === 24 ? String(h).padStart(2, '0') : h
     if (this.format === 12) {
       displayHour = h % 12
       if (displayHour === 0) displayHour = 12
@@ -67,11 +68,11 @@ export class TimePicker extends LitElement {
     return html`
       <div class="header">
         <div class="time-display">
-          <span class="time-part ${classMap(hourClasses)}" @click=${() => (this.view = 'hour')}>${displayHour}</span>
+          <button type="button" class="time-part ${classMap(hourClasses)}" aria-label="小时 ${displayHour}"
+            @click=${() => (this.view = 'hour')} @keydown=${(event) => this.adjustPart(event, 'hour')}>${displayHour}</button>
           <span class="separator">:</span>
-          <span class="time-part ${classMap(minuteClasses)}" @click=${() => (this.view = 'minute')}
-            >${displayMinute}</span
-          >
+          <button type="button" class="time-part ${classMap(minuteClasses)}" aria-label="分钟 ${displayMinute}"
+            @click=${() => (this.view = 'minute')} @keydown=${(event) => this.adjustPart(event, 'minute')}>${displayMinute}</button>
         </div>
         ${this.format === 12
           ? html`
@@ -90,6 +91,8 @@ export class TimePicker extends LitElement {
     // Numbers positioned at radius
     const numbers = this.view === 'hour' ? this.getHourNumbers() : this.getMinuteNumbers()
     const rotation = this.getHandRotation()
+    const hour = this._parsedTime.h
+    const inner = this.format === 24 && this.view === 'hour' && hour >= 1 && hour <= 12
 
     return html`
       <div
@@ -99,7 +102,7 @@ export class TimePicker extends LitElement {
         @pointerup=${this.handlePointerUp}
         @pointercancel=${this.handlePointerUp}>
         <div class="center-dot"></div>
-        <div class="hand" style="transform: rotate(${rotation}deg)">
+        <div class="hand" style="transform: rotate(${rotation}deg); --hand-length: ${inner ? 66 : 100}px">
           <div class="hand-line"></div>
           <div class="hand-circle"></div>
         </div>
@@ -114,30 +117,28 @@ export class TimePicker extends LitElement {
 
   getHourNumbers() {
     const { h } = this._parsedTime
-    const radius = 100 // clock radius is 128, numbers at ~100
     const center = 128
     const nums = []
-
-    const is12 = this.format === 12
-    const count = is12 ? 12 : 12 // Simplified for 24h first ring for now, assume 12h first
-
-    for (let i = 1; i <= 12; i++) {
+    for (let i = 0; i < 12; i++) {
       const angle = (i * 30 - 90) * (Math.PI / 180)
-      const x = center + radius * Math.cos(angle)
-      const y = center + radius * Math.sin(angle)
-
-      let val = i
-      if (val === 12 && !is12) val = 0 // for 24h? tricky.
-      // Let's focus on 12h format primarily as per spec example
-
-      let selected = false
-      if (is12) {
-        let currentH12 = h % 12
-        if (currentH12 === 0) currentH12 = 12
-        if (currentH12 === i) selected = true
+      const add = (value, radius, selected) => {
+        nums.push({
+          label: value === 0 ? '00' : String(value),
+          x: center + radius * Math.cos(angle),
+          y: center + radius * Math.sin(angle),
+          selected,
+        })
       }
-
-      nums.push({ label: i, x, y, selected })
+      if (this.format === 24) {
+        // 24-hour dial: outer ring 13–23 with 00 at the top, inner ring 1–12.
+        const outer = i === 0 ? 0 : i + 12
+        const inner = i === 0 ? 12 : i
+        add(outer, 100, h === outer)
+        add(inner, 66, h === inner)
+      } else {
+        const value = i === 0 ? 12 : i
+        add(value, 100, (h % 12 || 12) === value)
+      }
     }
     return nums
   }
@@ -204,6 +205,16 @@ export class TimePicker extends LitElement {
     this.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
   }
 
+  adjustPart(event, part) {
+    const step = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[event.key]
+    if (!step) return
+    event.preventDefault()
+    this.view = part
+    const { h, m } = this._parsedTime
+    if (part === 'hour') this.updateValue((h + step + 24) % 24, m)
+    else this.updateValue(h, (m + step + 60) % 60)
+  }
+
   handlePointerDown(e) {
     this._isDragging = true
     try {
@@ -249,13 +260,22 @@ export class TimePicker extends LitElement {
     // angle is now 0 at top, increasing clockwise.
 
     if (this.view === 'hour') {
-      // 360 deg / 12 = 30 deg per hour
-      let hour = Math.round(angle / 30)
-      if (hour === 0) hour = 12
+      // 360 deg / 12 = 30 deg per hour slot.
+      const slot = Math.round(angle / 30) % 12
+      let hour
 
-      // Handle AM/PM logic for internal 24h storage
-      if (this.period === 'PM' && hour !== 12) hour += 12
-      if (this.period === 'AM' && hour === 12) hour = 0
+      if (this.format === 24) {
+        if (Math.hypot(x, y) < 83) {
+          // Inner ring: 1–12.
+          hour = slot === 0 ? 12 : slot
+        } else {
+          // Outer ring: 13–23 with 00 at the top.
+          hour = slot === 0 ? 0 : slot + 12
+        }
+      } else {
+        hour = (slot === 0 ? 12 : slot) % 12
+        if (this.period === 'PM') hour += 12
+      }
 
       const { m } = this._parsedTime
       this.updateValue(hour, m)
@@ -272,8 +292,7 @@ export class TimePicker extends LitElement {
   static styles = css`
     :host {
       display: inline-block;
-      background-color: var(--md-sys-color-surface-container-high, #ece6f0);
-      border-radius: 28px;
+      background-color: transparent;
       overflow: hidden;
       user-select: none;
     }
@@ -282,40 +301,52 @@ export class TimePicker extends LitElement {
       display: flex;
       flex-direction: column;
       align-items: center;
-      width: 320px; /* Standard width? */
-      padding-bottom: 24px;
+      width: 100%;
+      padding-bottom: var(--md-time-picker-bottom-padding, 24px);
     }
 
     .header {
       display: flex;
       align-items: center;
       justify-content: center;
-      margin: 24px 0;
+      margin: 0 auto;
       gap: 12px;
     }
 
     .time-display {
       display: flex;
-      align-items: baseline;
-      font-size: 57px; /* display-large */
-      line-height: 64px;
+      align-items: center;
       color: var(--md-sys-color-on-surface);
+      font-family: var(--md-sys-typescale-display-large-font, var(--md-ref-typeface-brand, Roboto));
+      font-size: var(--md-sys-typescale-display-large-size, 57px);
+      font-weight: var(--md-sys-typescale-display-large-weight, 400);
+      line-height: var(--md-sys-typescale-display-large-line-height, 64px);
+      letter-spacing: var(--md-sys-typescale-display-large-tracking, -0.25px);
     }
 
     .time-part {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: 96px;
+      block-size: 80px;
+      padding: 0 8px;
       cursor: pointer;
+      color: inherit;
+      font: inherit;
+      border: 0;
       border-radius: 8px;
-      padding: 0 4px;
       background-color: transparent;
     }
 
     .time-part.active {
-      background-color: var(--md-sys-color-primary-container, #eaddff);
-      color: var(--md-sys-color-on-primary-container, #21005d);
+      background-color: var(--md-sys-color-surface-container-highest, #e6e0e9);
+      color: var(--md-sys-color-on-surface);
     }
 
     .separator {
       margin: 0 4px;
+      color: var(--md-sys-color-primary, #6750a4);
     }
 
     .period-selector {
@@ -344,9 +375,11 @@ export class TimePicker extends LitElement {
 
     .clock-face {
       position: relative;
+      flex: 0 0 auto;
       width: 256px;
       height: 256px;
-      background-color: var(--md-sys-color-surface-variant, #e7e0ec);
+      margin-inline: auto;
+      background-color: var(--md-sys-color-surface-container-highest, #e6e0e9);
       border-radius: 50%;
       cursor: pointer;
       touch-action: none; /* Prevent scrolling while dragging */
@@ -369,13 +402,13 @@ export class TimePicker extends LitElement {
       top: 50%;
       left: 50%;
       width: 2px;
-      height: 100px; /* Radius */
+      height: var(--hand-length, 100px);
       background-color: transparent;
       transform-origin: bottom center;
       /* Rotate from bottom center which is clock center */
       /* Note: height is radius. We need to position it so bottom is at center. */
       /* top: 50% - 100px = top position */
-      margin-top: -100px;
+      margin-top: calc(-1 * var(--hand-length, 100px));
       /* Actually simpler: wrapper 0 height at center? */
       pointer-events: none;
     }
@@ -396,9 +429,6 @@ export class TimePicker extends LitElement {
       top: -24px; /* Center circle at tip */
       left: 50%;
       transform: translateX(-50%);
-      opacity: 0.8; /* See number through it? M3 usually solid but behind text. */
-      /* Actually in M3, the selected number is white text on primary circle. */
-      /* The hand circle is the background for the selected number. */
       z-index: 1;
     }
 

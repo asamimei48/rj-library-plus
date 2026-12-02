@@ -195,6 +195,54 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["tasks"], [])
             self.assertEqual(completed.read_bytes(), b"keep")
 
+    def test_task_list_pagination_keeps_global_stats(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            manager = LocalManager(
+                root / "downloads.json",
+                lambda: str(root),
+                urllib.request.build_opener,
+                lambda *_args: None,
+            )
+            states = ["finished", "paused", "failed"]
+            for index in range(30):
+                manager.tasks[f"task{index}"] = {
+                    "id": f"task{index}",
+                    "rj": f"RJ{index:08d}",
+                    "state": states[index % len(states)],
+                    "files": [],
+                    "createdAt": index,
+                }
+
+            full = manager.list_tasks()
+            first = manager.list_tasks(1, 24)
+            second = manager.list_tasks(2, 24)
+            clamped = manager.list_tasks(99, 24)
+
+            self.assertEqual(len(full["tasks"]), 30)
+            self.assertEqual(full["stats"], {
+                "total": 30,
+                "running": 0,
+                "paused": 10,
+                "completed": 10,
+                "failed": 10,
+                "speed": 0,
+            })
+
+            self.assertEqual(first["pagination"], {
+                "page": 1,
+                "pageSize": 24,
+                "pages": 2,
+                "total": 30,
+            })
+            self.assertEqual(len(first["tasks"]), 24)
+            self.assertEqual(first["tasks"][0]["id"], "task29")
+            self.assertEqual(len(second["tasks"]), 6)
+            self.assertEqual(second["tasks"][-1]["id"], "task0")
+            self.assertEqual(second["stats"], full["stats"])
+            self.assertEqual(clamped["pagination"]["page"], 2)
+            self.assertEqual(len(clamped["tasks"]), 6)
+
     def test_startup_discards_legacy_cancelled_task(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

@@ -72,7 +72,6 @@ const state = {
   tagsDirty: false,
   files: null,
   player: null,
-  playerOrigin: null,
   volume: 1,
   page: 1,
   pageSize: 24,
@@ -92,10 +91,15 @@ const state = {
   downloadsCoverPollCount: 0,
   downloadsTimer: 0,
   downloadsLoading: false,
+  downloadsPage: 1,
+  downloadsPagination: null,
+  downloadsStats: null,
   downloadCompletions: { seen: null, loading: false, timer: 0 },
   favorites: new Set(),
   favoriteWorks: [],
   favoritesLoading: false,
+  favoritesPage: 1,
+  favoritesPagination: null,
   channelMode: 'both',
   remoteQuerying: false,
   remoteCatalog: null,
@@ -134,6 +138,11 @@ async function init() {
   els.progressText = $('#progress-text')
   els.themeIcon = $('#theme-icon')
   els.themeSelect = $('#theme-select')
+  els.sleepTimerTrigger = $('#sleep-timer-trigger')
+  els.sleepTimerDialog = $('#sleep-timer-dialog')
+  els.sleepTimerPicker = $('#sleep-timer-picker')
+  els.sleepTimerConfirm = $('#sleep-timer-confirm')
+  els.sleepTimerStop = $('#sleep-timer-stop')
   els.detailDialog = $('#detail-dialog')
   els.detailHeadline = $('#detail-headline')
   els.detailContent = $('#detail-content')
@@ -186,12 +195,18 @@ async function init() {
   els.miniWaveSvg = $('#mini-wave-svg')
   els.audio = $('#player-audio')
   els.miniPlayer = $('#mini-player')
+  els.miniPlayerAnchor = $('#mini-player-anchor')
   els.miniCover = $('#mini-cover')
   els.miniTrack = $('#mini-track')
   els.miniWork = $('#mini-work')
   els.miniFavorite = $('#mini-favorite')
   els.miniPlay = $('#mini-play')
   els.miniWave = $('#mini-wave')
+  els.subtitleButtons = [$('#mini-subtitles'), $('#player-subtitles')]
+  els.caption = $('#player-caption')
+  els.subtitleDialog = $('#subtitle-dialog')
+  els.subtitleTrack = $('#subtitle-track')
+  els.subtitleStatus = $('#subtitle-status')
   els.settingsDialog = $('#settings-dialog')
   els.scanDir = $('#scan-dir-field')
   els.proxyMode = $('#proxy-mode-select')
@@ -228,10 +243,18 @@ async function init() {
   els.downloadsSpeedValue = $('#downloads-speed-value')
   els.downloadsResumeAll = $('#downloads-resume-all')
   els.downloadsPauseAll = $('#downloads-pause-all')
+  els.downloadsPager = $('#downloads-pager')
+  els.downloadsPagerLabel = $('#downloads-pager-label')
+  els.downloadsPrev = $('#downloads-prev')
+  els.downloadsNext = $('#downloads-next')
   els.favoritesPage = $('#favorites-page')
   els.favoritesList = $('#favorites-list')
   els.favoritesEmpty = $('#favorites-empty')
   els.favoritesSummary = $('#favorites-summary')
+  els.favoritesPager = $('#favorites-pager')
+  els.favoritesPagerLabel = $('#favorites-pager-label')
+  els.favoritesPrev = $('#favorites-prev')
+  els.favoritesNext = $('#favorites-next')
   els.downloadRjField = $('#download-rj-field')
   els.downloadRjQuery = $('#download-rj-query')
   els.downloadDialog = $('#download-dialog')
@@ -277,10 +300,13 @@ async function loadConfigState() {
 async function startApp() {
   if (!els.authGate.hidden) els.authGate.hidden = true
   document.body.classList.remove('auth-locked')
-  if (!state.downloadCompletions.timer) {
-    state.downloadCompletions.timer = window.setInterval(loadDownloadCompletions, 3000)
+  scheduleDownloadCompletions(0)
+  if (!state.visibilityBound) {
+    state.visibilityBound = true
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) scheduleDownloadCompletions(0)
+    })
   }
-  loadDownloadCompletions()
   await loadConfigState()
   applyView(false)
   loadIntegrityQueue()
@@ -1275,13 +1301,17 @@ function renderFiles() {
           <md-icon>star</md-icon>
         </md-icon-button>`
       : '<span class="file-fav-spacer" aria-hidden="true"></span>'
-    return `<div class="file-row" role="button" tabindex="0" data-kind="${entry.kind}" data-path="${esc(entry.path)}" title="${esc(entry.name)}">
+    const tag = entry.previewUrl ? 'a' : 'div'
+    const action = entry.previewUrl
+      ? `href="${esc(entry.previewUrl)}" target="_blank" rel="noopener noreferrer"`
+      : 'role="button" tabindex="0"'
+    return `<${tag} class="file-row" ${action} data-kind="${entry.kind}" data-path="${esc(entry.path)}" title="${esc(entry.name)}">
       <md-ripple></md-ripple>
       <span class="file-name"><md-icon class="file-icon">${icon}</md-icon><span>${esc(entry.name)}</span></span>
       <span class="file-size"${durationAttr}>${duration}</span>
       <span class="file-date">${fmtDate(entry.mtime)}</span>
       ${favAction}
-    </div>`
+    </${tag}>`
   }).join('')
   loadFileDurations(currentRj, entries)
   markPlayingFile()
@@ -1696,10 +1726,12 @@ function playCurrent() {
   if (!player) return
   const track = player.tracks[player.index]
   if (!track) return
+  sleepTimer.expired = false
   const audio = els.audio
   audio.src = track.url
   audio.volume = state.volume
   audio.load()
+  loadPlayerSubtitles(player.work.rj, track.path)
   els.playerEyebrow.textContent = `${player.work.meta?.circle?.name || 'UNKNOWN CIRCLE'} · ${player.index + 1} / ${player.tracks.length}`
   els.playerTrack.textContent = track.name
   els.playerTime.textContent = '0:00'
@@ -1721,13 +1753,95 @@ function playCurrent() {
   })
 }
 
-function updateMiniPlayer(force = false) {
+const subtitles = {
+  mode: localStorage.getItem('rj-subtitles') === 'off' ? 'off' : 'auto',
+  tracks: [], cues: [], rj: '', lookup: null, load: null,
+}
+
+function syncPlayerSubtitle() {
+  const time = els.audio.currentTime
+  const caption = subtitles.cues.filter((cue) => (
+    cue.start <= time && (cue.end === null || time < cue.end)
+  )).map((cue) => cue.text).join('\n')
+  els.caption.hidden = !subtitles.cues.length
+  if (els.caption.textContent !== caption) els.caption.textContent = caption
+}
+
+function subtitleStatus(message) {
+  els.subtitleStatus.textContent = message
+  els.subtitleStatus.hidden = !message
+}
+
+function subtitleOption(value, label) {
+  const option = document.createElement('md-select-option')
+  option.value = value
+  option.displayText = label
+  option.innerHTML = `<div slot="headline">${esc(label)}</div>`
+  return option
+}
+
+async function loadPlayerSubtitles(rj, path) {
+  subtitles.lookup?.abort()
+  subtitles.load?.abort()
+  const lookup = new AbortController()
+  subtitles.lookup = lookup
+  subtitles.tracks = []
+  subtitles.cues = []
+  subtitles.rj = rj
+  if (subtitles.mode !== 'off') subtitles.mode = 'auto'
+  const autoOption = subtitleOption('auto', '自动')
+  const offOption = subtitleOption('off', '关闭')
+  els.subtitleTrack.replaceChildren(autoOption, offOption)
+  els.subtitleTrack.selectItem(subtitles.mode === 'off' ? offOption : autoOption)
+  for (const button of els.subtitleButtons) button.hidden = true
+  subtitleStatus('')
+  syncPlayerSubtitle()
+  try {
+    const query = new URLSearchParams({ rj, audio: path })
+    const { tracks } = await api(`/api/subtitles?${query}`, { signal: lookup.signal })
+    if (lookup.signal.aborted) return
+    subtitles.tracks = tracks
+    els.subtitleTrack.append(...tracks.map((track) => subtitleOption(track.path, track.path)))
+    for (const button of els.subtitleButtons) button.hidden = !tracks.length
+    await loadSelectedSubtitle()
+  } catch (error) {
+    if (!lookup.signal.aborted) subtitleStatus(error.message)
+  }
+}
+
+async function loadSelectedSubtitle() {
+  subtitles.load?.abort()
+  subtitles.cues = []
+  syncPlayerSubtitle()
+  subtitleStatus('')
+  if (subtitles.mode === 'off' || !subtitles.tracks.length) return
+  const [first, second] = subtitles.tracks
+  const automatic = subtitles.mode === 'auto'
+  if (automatic && first.priority === second?.priority) {
+    subtitleStatus('找到多个匹配的字幕，请选择一项。')
+    return
+  }
+  const load = new AbortController()
+  subtitles.load = load
+  try {
+    const query = new URLSearchParams({ rj: subtitles.rj, subtitle: automatic ? first.path : subtitles.mode })
+    const { cues } = await api(`/api/subtitles?${query}`, { signal: load.signal })
+    if (load.signal.aborted) return
+    subtitles.cues = cues
+    if (!cues.length) subtitleStatus('这份字幕没有可显示的内容。')
+    syncPlayerSubtitle()
+  } catch (error) {
+    if (!load.signal.aborted) subtitleStatus(error.message)
+  }
+}
+
+function updateMiniPlayer() {
   const player = state.player
   const track = player?.tracks[player.index]
-  const fullOpen = !force && !els.playerDialog.hidden
-  const visible = Boolean(player && track && !fullOpen)
-  els.miniPlayer.hidden = !visible
-  document.body.classList.toggle('has-mini', visible)
+  const fullOpen = !els.playerDialog.hidden
+  els.miniPlayerAnchor.hidden = !track
+  els.miniPlayer.toggleAttribute('inert', fullOpen)
+  document.body.classList.toggle('has-mini', Boolean(track && !fullOpen))
   if (!player || !track) return
   els.miniTrack.textContent = track.name
   els.miniWork.textContent = `${player.work.meta?.circle?.name || 'UNKNOWN CIRCLE'} · ${player.work.meta?.title || player.work.rj}`
@@ -1744,25 +1858,11 @@ function playerClip(rect) {
   return `inset(${top}px ${right}px ${bottom}px ${left}px round 16px)`
 }
 
-function miniPlayerRect() {
-  const rect = els.miniPlayer.getBoundingClientRect()
-  if (rect.width > 0) return rect
-  const width = Math.min(360, window.innerWidth - 32)
-  return {
-    left: (window.innerWidth - width) / 2,
-    right: (window.innerWidth + width) / 2,
-    top: window.innerHeight - 88,
-    bottom: window.innerHeight - 16,
-    width,
-    height: 72,
-  }
-}
-
 function expandPlayer() {
   if (!state.player || !els.playerDialog.hidden) return
-  state.playerOrigin = miniPlayerRect()
+  const origin = els.miniPlayerAnchor.getBoundingClientRect()
   els.playerDialog.hidden = false
-  els.miniPlayer.hidden = true
+  updateMiniPlayer()
   document.body.classList.add('player-open')
   requestAnimationFrame(updatePlayerWorkMarquee)
   requestAnimationFrame(fitPlayerCover)
@@ -1770,7 +1870,7 @@ function expandPlayer() {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   els.playerDialog.animate(
     [
-      { clipPath: playerClip(state.playerOrigin), opacity: 0.35 },
+      { clipPath: playerClip(origin), opacity: 0.35 },
       { clipPath: 'inset(0px 0px 0px 0px round 0px)', opacity: 1 },
     ],
     { duration: 320, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
@@ -1779,19 +1879,19 @@ function expandPlayer() {
 
 function collapsePlayer(immediate = false) {
   if (els.playerDialog.hidden) {
-    updateMiniPlayer(true)
+    updateMiniPlayer()
     return
   }
   const finish = () => {
     els.playerDialog.hidden = true
     document.body.classList.remove('player-open')
-    updateMiniPlayer(true)
+    updateMiniPlayer()
   }
   if (immediate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     finish()
     return
   }
-  const origin = state.playerOrigin || miniPlayerRect()
+  const origin = els.miniPlayerAnchor.getBoundingClientRect()
   const animation = els.playerDialog.animate(
     [
       { clipPath: 'inset(0px 0px 0px 0px round 0px)', opacity: 1 },
@@ -1841,6 +1941,54 @@ function playerStep(delta) {
   playCurrent()
 }
 
+const sleepTimer = { value: '00:30', deadline: 0, timeout: 0, expired: false }
+const sleepTimerClock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
+function updateSleepTimerButton() {
+  const active = Boolean(sleepTimer.deadline)
+  const label = active ? `睡眠定时 · 将于${sleepTimerClock.format(sleepTimer.deadline)}暂停播放` : '睡眠定时'
+  els.sleepTimerTrigger.classList.toggle('is-active', active)
+  els.sleepTimerTrigger.setAttribute('aria-label', label)
+  els.sleepTimerTrigger.title = label
+  els.sleepTimerStop.hidden = !active
+}
+
+function clearSleepTimer() {
+  window.clearTimeout(sleepTimer.timeout)
+  sleepTimer.timeout = 0
+  sleepTimer.deadline = 0
+  sleepTimer.expired = false
+  updateSleepTimerButton()
+}
+
+function checkSleepTimer() {
+  if (!sleepTimer.deadline || Date.now() < sleepTimer.deadline) return false
+  clearSleepTimer()
+  sleepTimer.expired = true
+  els.audio.pause()
+  return true
+}
+
+function scheduleSleepTimer() {
+  if (sleepTimer.deadline && !checkSleepTimer()) {
+    sleepTimer.timeout = window.setTimeout(scheduleSleepTimer, Math.max(0, sleepTimer.deadline - Date.now()))
+  }
+}
+
+function confirmSleepTimer() {
+  const value = els.sleepTimerPicker.value
+  const [hours, minutes] = value.split(':').map(Number)
+  const duration = (hours * 60 + minutes) * 60_000
+  if (!(duration > 0)) return
+  clearSleepTimer()
+  sleepTimer.value = value
+  sleepTimer.deadline = Date.now() + duration
+  updateSleepTimerButton()
+  scheduleSleepTimer()
+  els.sleepTimerDialog.close()
+  snack(`将于${sleepTimerClock.format(sleepTimer.deadline)}暂停播放`)
+}
+
 function togglePlay() {
   if (!els.audio.src) return
   if (els.audio.paused) els.audio.play()
@@ -1869,6 +2017,7 @@ function updateProgressFromAudio() {
   els.playerTime.textContent = formatTime(current)
   els.playerDuration.textContent = formatTime(Number.isFinite(duration) ? duration : 0)
   els.playerSeek.setAttribute('aria-valuenow', String(Math.round(ratio * 100)))
+  syncPlayerSubtitle()
 }
 
 function formatTime(seconds) {
@@ -2086,7 +2235,12 @@ function applyView(push = true) {
 }
 
 function navigateView(view) {
-  state.view = view === 'downloads' ? 'downloads' : view === 'favorites' ? 'favorites' : 'library'
+  const nextView = view === 'downloads' ? 'downloads' : view === 'favorites' ? 'favorites' : 'library'
+  if (nextView !== state.view) {
+    if (nextView === 'downloads') state.downloadsPage = 1
+    else if (nextView === 'favorites') state.favoritesPage = 1
+  }
+  state.view = nextView
   applyView(true)
   if (state.view === 'downloads') loadDownloads()
   else if (state.view === 'favorites') loadFavorites()
@@ -2105,11 +2259,25 @@ function isTrackFavorited(rj, path) {
 function applyFavoriteState(data) {
   const items = Array.isArray(data?.items) ? data.items : []
   state.favorites = new Set(items.map((item) => favoriteKey(item.rj, item.path)))
-  state.favoriteWorks = Array.isArray(data?.works) ? data.works : []
+  if (Array.isArray(data?.works)) {
+    state.favoriteWorks = data.works
+    state.favoritesPagination = data.pagination || null
+    if (state.favoritesPagination) state.favoritesPage = state.favoritesPagination.page
+  }
   syncFavoriteButtons()
   if (state.view === 'favorites' || els.favoritesList?.children.length) {
     renderFavorites()
   }
+}
+
+function renderListPager(pager, label, prev, next, pagination, total, unit) {
+  if (!pager || !label || !prev || !next) return
+  const pages = pagination?.pages || 1
+  pager.hidden = pages <= 1
+  if (pages <= 1) return
+  label.textContent = `第 ${pagination.page} / ${pages} 页 · ${total} ${unit}`
+  prev.disabled = pagination.page <= 1
+  next.disabled = pagination.page >= pages
 }
 
 function syncFavoriteButtons() {
@@ -2135,7 +2303,11 @@ async function loadFavorites({ quiet = false } = {}) {
   if (state.favoritesLoading) return
   state.favoritesLoading = true
   try {
-    const data = await api('/api/favorites')
+    const params = new URLSearchParams({
+      page: String(state.favoritesPage),
+      page_size: String(state.pageSize),
+    })
+    const data = await api(`/api/favorites?${params}`)
     applyFavoriteState(data)
   } catch (error) {
     if (!quiet) snack(`无法读取音频收藏：${error.message}`, { duration: 3000 })
@@ -2152,7 +2324,13 @@ async function toggleFavorite(rj, path, name = '') {
     const data = await api('/api/favorites', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rj: cleanRj, path: cleanPath, name }),
+      body: JSON.stringify({
+        rj: cleanRj,
+        path: cleanPath,
+        name,
+        page: state.favoritesPage,
+        page_size: state.pageSize,
+      }),
     })
     applyFavoriteState(data)
     snack(data.favorited ? '已收藏单条音频' : '已取消收藏', { duration: 1500 })
@@ -2172,12 +2350,24 @@ function toggleCurrentTrackFavorite() {
 function renderFavorites() {
   if (!els.favoritesList || !els.favoritesEmpty || !els.favoritesSummary) return
   const works = state.favoriteWorks || []
-  const totalTracks = works.reduce((sum, work) => sum + (work.tracks?.length || 0), 0)
+  const pagination = state.favoritesPagination
+  const totalTracks = pagination?.totalTracks
+    ?? works.reduce((sum, work) => sum + (work.tracks?.length || 0), 0)
+  const totalWorks = pagination?.total ?? works.length
   els.favoritesEmpty.hidden = totalTracks > 0
   els.favoritesList.hidden = totalTracks === 0
   els.favoritesSummary.textContent = totalTracks
-    ? `${works.length} 部作品 · ${totalTracks} 条收藏音频`
+    ? `${totalWorks} 部作品 · ${totalTracks} 条收藏音频`
     : '还没有收藏的单条音频'
+  renderListPager(
+    els.favoritesPager,
+    els.favoritesPagerLabel,
+    els.favoritesPrev,
+    els.favoritesNext,
+    pagination,
+    totalWorks,
+    '部作品',
+  )
   if (!totalTracks) {
     els.favoritesList.replaceChildren()
     return
@@ -2255,12 +2445,31 @@ async function openWorkFromFavorites(rj) {
   openDetail(rj)
 }
 
+const DOWNLOAD_COMPLETION_ACTIVE_MS = 3000
+
+function scheduleDownloadCompletions(delay) {
+  const completions = state.downloadCompletions
+  if (completions.timer) clearTimeout(completions.timer)
+  completions.timer = 0
+  const wait = delay ?? (state.downloadsActive > 0 ? DOWNLOAD_COMPLETION_ACTIVE_MS : null)
+  if (wait === null) return
+  completions.timer = window.setTimeout(async () => {
+    completions.timer = 0
+    await loadDownloadCompletions()
+    scheduleDownloadCompletions()
+  }, wait)
+}
+
 async function loadDownloadCompletions() {
   const completions = state.downloadCompletions
   if (!els.authGate.hidden || document.hidden || completions.loading) return
   completions.loading = true
   try {
-    const { tasks } = await api('/api/downloads/completed')
+    const { tasks = [], active } = await api('/api/downloads/completed')
+    // Only poll while something is actually downloading. When the queue is
+    // idle the scheduler stops completely; returning to the tab or opening
+    // the downloads page triggers a fresh check.
+    if (typeof active === 'number') state.downloadsActive = active
     if (!els.authGate.hidden) return
     if (!completions.seen) {
       completions.seen = new Set(tasks.map((task) => task.id))
@@ -2286,13 +2495,19 @@ async function loadDownloads({ quiet = false } = {}) {
   if (!quiet) state.downloadsCoverPollCount = 0
   state.downloadsLoading = true
   try {
-    const data = await api('/api/downloads')
+    const params = new URLSearchParams({
+      page: String(state.downloadsPage),
+      page_size: String(state.pageSize),
+    })
+    const data = await api(`/api/downloads?${params}`)
     state.downloads = data.tasks || []
-    state.downloadsActive = state.downloads.filter((task) => (
-      task.state === 'queued' || task.state === 'downloading'
-    )).length
+    state.downloadsActive = Number(data.active) || 0
+    state.downloadsPagination = data.pagination || null
+    state.downloadsStats = data.stats || null
+    if (state.downloadsPagination) state.downloadsPage = state.downloadsPagination.page
     state.downloadsCoverPending = state.downloads.some((task) => !task.cover && task.coverPending)
     renderDownloads()
+    if (state.downloadsActive > 0) scheduleDownloadCompletions(DOWNLOAD_COMPLETION_ACTIVE_MS)
     if (state.view === 'downloads' && (
       state.downloadsActive > 0
       || (state.downloadsCoverPending && state.downloadsCoverPollCount < 12)
@@ -2352,19 +2567,31 @@ function updateDownloadMarkup(element, markup) {
 
 function renderDownloads() {
   const tasks = state.downloads
-  els.downloadsEmpty.hidden = tasks.length > 0
-  els.downloadTaskList.hidden = tasks.length === 0
-  const running = tasks.filter((task) => ['queued', 'downloading'].includes(task.state)).length
-  const paused = tasks.filter((task) => task.state === 'paused').length
-  const completed = tasks.filter((task) => task.state === 'finished').length
-  els.downloadsSummary.textContent = tasks.length
-    ? `${tasks.length} 个任务 · ${running} 个进行中 · ${completed} 个已完成`
+  const stats = state.downloadsStats || {}
+  const total = stats.total ?? tasks.length
+  els.downloadsEmpty.hidden = total > 0
+  els.downloadTaskList.hidden = total === 0
+  const running = stats.running
+    ?? tasks.filter((task) => ['queued', 'downloading'].includes(task.state)).length
+  const paused = stats.paused ?? tasks.filter((task) => task.state === 'paused').length
+  const completed = stats.completed ?? tasks.filter((task) => task.state === 'finished').length
+  els.downloadsSummary.textContent = total
+    ? `${total} 个任务 · ${running} 个进行中 · ${completed} 个已完成`
     : '没有下载任务'
-  const totalSpeed = tasks
+  renderListPager(
+    els.downloadsPager,
+    els.downloadsPagerLabel,
+    els.downloadsPrev,
+    els.downloadsNext,
+    state.downloadsPagination,
+    total,
+    '个任务',
+  )
+  const totalSpeed = stats.speed ?? tasks
     .filter((task) => task.state === 'downloading')
     .reduce((sum, task) => sum + (Number(task.speed) || 0), 0)
   if (els.downloadsTotalSpeed) {
-    els.downloadsTotalSpeed.hidden = tasks.length === 0
+    els.downloadsTotalSpeed.hidden = total === 0
     if (els.downloadsSpeedValue) {
       els.downloadsSpeedValue.textContent = totalSpeed > 0 ? fmtSpeed(totalSpeed) : '0 B/s'
     }
@@ -2667,28 +2894,12 @@ async function controlAllDownloads(action) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action }),
     })
-    if (Array.isArray(data.tasks)) {
-      state.downloads = data.tasks
-      state.downloadsActive = state.downloads.filter((task) => (
-        task.state === 'queued' || task.state === 'downloading'
-      )).length
-      state.downloadsCoverPending = state.downloads.some((task) => !task.cover && task.coverPending)
-    } else {
-      await loadDownloads({ quiet: true })
-    }
+    await loadDownloads({ quiet: true })
     const count = Number(data.affected || 0)
     const label = action === 'pause_all'
       ? (count ? `已暂停 ${count} 个任务` : '没有可暂停的任务')
       : (count ? `已开始 ${count} 个暂停任务` : '没有可继续的任务')
     snack(label, { duration: 2000 })
-    if (state.view === 'downloads' && (
-      state.downloadsActive > 0
-      || (state.downloadsCoverPending && state.downloadsCoverPollCount < 12)
-    )) {
-      startDownloadsPoll()
-    } else {
-      stopDownloadsPoll()
-    }
   } catch (error) {
     snack(error.message, { duration: 3000 })
   } finally {
@@ -3161,6 +3372,7 @@ async function repairIntegrity(rj, button) {
     if (result.task) {
       els.detailDialog.hidden = true
       setIntegrityPanelOpen(false)
+      state.downloadsPage = 1
       navigateView('downloads')
       snack(result.existing ? `${rj} 已有修复任务` : `${rj} 已提交 · ${result.task.fileCount} 个文件待修复`, { duration: 3000 })
     } else {
@@ -3299,6 +3511,7 @@ async function createDownloadTask() {
     })
     els.downloadDialog.close()
     snack('下载任务已创建', { duration: 1800 })
+    state.downloadsPage = 1
     navigateView('downloads')
   } catch (error) {
     snack(`创建失败：${error.message}`, { duration: 3600 })
@@ -3337,6 +3550,24 @@ function bindEvents() {
   })
   els.scan.addEventListener('click', () => refresh({ rescan: true, announce: true }))
   $('#settings-trigger').addEventListener('click', openSettings)
+  els.sleepTimerTrigger.addEventListener('click', () => {
+    checkSleepTimer()
+    els.sleepTimerPicker.value = sleepTimer.value
+    els.sleepTimerPicker.view = 'hour'
+    els.sleepTimerConfirm.disabled = false
+    els.sleepTimerDialog.show()
+  })
+  els.sleepTimerPicker.addEventListener('input', () => {
+    els.sleepTimerConfirm.disabled = els.sleepTimerPicker.value === '00:00'
+  })
+  els.sleepTimerConfirm.addEventListener('click', confirmSleepTimer)
+  $('#sleep-timer-cancel').addEventListener('click', () => els.sleepTimerDialog.close())
+  els.sleepTimerStop.addEventListener('click', () => {
+    clearSleepTimer()
+    els.sleepTimerDialog.close()
+  })
+  document.addEventListener('visibilitychange', checkSleepTimer)
+  window.addEventListener('pageshow', checkSleepTimer)
   $('#search-trigger').addEventListener('click', () => els.search.focus())
   $('#downloads-trigger').addEventListener('click', () => navigateView('downloads'))
   $('#favorites-trigger')?.addEventListener('click', () => navigateView('favorites'))
@@ -3346,6 +3577,28 @@ function bindEvents() {
   $('#favorites-empty-back')?.addEventListener('click', () => navigateView('library'))
   $('#favorites-refresh')?.addEventListener('click', () => loadFavorites())
   $('#downloads-refresh').addEventListener('click', () => loadDownloads())
+  els.favoritesPrev?.addEventListener('click', () => {
+    if (state.favoritesLoading || state.favoritesPage <= 1) return
+    state.favoritesPage -= 1
+    loadFavorites()
+  })
+  els.favoritesNext?.addEventListener('click', () => {
+    const pages = state.favoritesPagination?.pages || 1
+    if (state.favoritesLoading || state.favoritesPage >= pages) return
+    state.favoritesPage += 1
+    loadFavorites()
+  })
+  els.downloadsPrev?.addEventListener('click', () => {
+    if (state.downloadsLoading || state.downloadsPage <= 1) return
+    state.downloadsPage -= 1
+    loadDownloads()
+  })
+  els.downloadsNext?.addEventListener('click', () => {
+    const pages = state.downloadsPagination?.pages || 1
+    if (state.downloadsLoading || state.downloadsPage >= pages) return
+    state.downloadsPage += 1
+    loadDownloads()
+  })
   els.downloadsResumeAll?.addEventListener('click', () => controlAllDownloads('resume_all'))
   els.downloadsPauseAll?.addEventListener('click', () => controlAllDownloads('pause_all'))
   els.integrityTrigger.addEventListener('click', () => {
@@ -3611,7 +3864,7 @@ function bindEvents() {
       return
     }
     const row = event.target.closest('.file-row')
-    if (!row || !state.files) return
+    if (!row || row.matches('a[href]') || !state.files) return
     if (row.dataset.kind === 'folder') {
       loadFiles(state.files.rj, row.dataset.path)
       return
@@ -3628,7 +3881,7 @@ function bindEvents() {
 
   const handleFileBrowserKeydown = (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return
-    if (event.target.closest('md-icon-button, button')) return
+    if (event.target.closest('md-icon-button, button, a[href]')) return
     const row = event.target.closest('.file-row')
     if (!row) return
     event.preventDefault()
@@ -3716,15 +3969,31 @@ function bindEvents() {
   $('#mini-expand').addEventListener('click', expandPlayer)
   $('#mini-open').addEventListener('click', expandPlayer)
 
+  for (const button of els.subtitleButtons) {
+    button.addEventListener('click', () => els.subtitleDialog.show())
+  }
+  $('#subtitle-close').addEventListener('click', () => els.subtitleDialog.close())
+  els.subtitleTrack.addEventListener('change', () => {
+    subtitles.mode = els.subtitleTrack.value
+    localStorage.setItem('rj-subtitles', subtitles.mode === 'off' ? 'off' : 'auto')
+    loadSelectedSubtitle()
+  })
+
   els.audio.addEventListener('loadedmetadata', updateProgressFromAudio)
   els.audio.addEventListener('durationchange', updateProgressFromAudio)
   els.audio.addEventListener('timeupdate', updateProgressFromAudio)
+  els.audio.addEventListener('timeupdate', checkSleepTimer)
+  els.audio.addEventListener('seeking', syncPlayerSubtitle)
   els.audio.addEventListener('play', () => {
+    if (checkSleepTimer()) return
+    sleepTimer.expired = false
     resumeAudioChannelGraph()
     updatePlayButton()
   })
   els.audio.addEventListener('pause', updatePlayButton)
-  els.audio.addEventListener('ended', () => playerStep(1))
+  els.audio.addEventListener('ended', () => {
+    if (!checkSleepTimer() && !sleepTimer.expired) playerStep(1)
+  })
   els.audio.addEventListener('error', () => {
     if (els.audio.getAttribute('src')) snack('无法播放这个音频，浏览器可能不支持该格式', { duration: 3000 })
   })

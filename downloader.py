@@ -440,7 +440,7 @@ class DownloadManager:
             atomic_json(self.state_path, payload)
             self.last_save = now
 
-    def list_tasks(self) -> dict:
+    def list_tasks(self, page: int | None = None, page_size: int | None = None) -> dict:
         with self.lock:
             tasks = [
                 self._public_task(task)
@@ -448,16 +448,58 @@ class DownloadManager:
                 if task.get("state") != "cancelled"
             ]
         tasks.sort(key=lambda item: item.get("createdAt", 0), reverse=True)
-        active = sum(1 for task in tasks if task["state"] not in TERMINAL_TASK_STATES)
-        return {"ok": True, "tasks": tasks, "active": active}
+        running = sum(
+            1 for task in tasks if task["state"] in ("queued", "downloading")
+        )
+        paused = sum(1 for task in tasks if task["state"] == "paused")
+        completed = sum(1 for task in tasks if task["state"] == "finished")
+        failed = sum(1 for task in tasks if task["state"] == "failed")
+        total = len(tasks)
+        result = {
+            "ok": True,
+            "tasks": tasks,
+            "active": running,
+            "stats": {
+                "total": total,
+                "running": running,
+                "paused": paused,
+                "completed": completed,
+                "failed": failed,
+                "speed": sum(int(task.get("speed") or 0) for task in tasks),
+            },
+        }
+        if page is None and page_size is None:
+            return result
+        try:
+            page = int(page or 1)
+            page_size = int(page_size or 24)
+        except (TypeError, ValueError):
+            page, page_size = 1, 24
+        page_size = max(1, min(100, page_size))
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = max(1, min(page, pages))
+        start = (page - 1) * page_size
+        result["tasks"] = tasks[start:start + page_size]
+        result["pagination"] = {
+            "page": page,
+            "pageSize": page_size,
+            "pages": pages,
+            "total": total,
+        }
+        return result
 
-    def completed_downloads(self) -> list[dict]:
+    def completion_snapshot(self) -> dict:
         with self.lock:
-            return [
+            completed = [
                 {"id": task["id"], "rj": task["rj"]}
                 for task in self.tasks.values()
                 if task.get("state") == "finished" and not task.get("repair") and task.get("rj")
             ]
+            active = sum(
+                1 for task in self.tasks.values()
+                if task.get("state") in ("queued", "downloading")
+            )
+        return {"tasks": completed, "active": active}
 
     def _public_task(self, task: dict) -> dict:
         files = task.get("files", [])
