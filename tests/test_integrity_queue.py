@@ -128,7 +128,7 @@ class IntegrityQueueTests(unittest.TestCase):
                     httpd.shutdown()
                     thread.join(timeout=3)
 
-    def test_hashing_continues_ahead_and_remote_verifies_concurrently(self):
+    def test_hashing_continues_ahead_of_serial_remote_verification(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             rj_dir = root / "RJ000010"
@@ -137,7 +137,7 @@ class IntegrityQueueTests(unittest.TestCase):
                 (rj_dir / name).write_bytes(b"test")
 
             lock = threading.Lock()
-            two_in_flight = threading.Event()
+            remote_started = threading.Event()
             release_remote = threading.Event()
             in_flight = 0
             max_in_flight = 0
@@ -158,8 +158,7 @@ class IntegrityQueueTests(unittest.TestCase):
                         seen_digests.append(file_id)
                         in_flight += 1
                         max_in_flight = max(max_in_flight, in_flight)
-                        if in_flight >= 2:
-                            two_in_flight.set()
+                        remote_started.set()
                     try:
                         if file_id in (1, 2):
                             if not release_remote.wait(5):
@@ -180,7 +179,7 @@ class IntegrityQueueTests(unittest.TestCase):
                 try:
                     submitted = queue.enqueue("RJ000010", rj_dir, root)
                     task_id = submitted["task"]["id"]
-                    self.assertTrue(two_in_flight.wait(3))
+                    self.assertTrue(remote_started.wait(3))
 
                     deadline = time.monotonic() + 3
                     detail = None
@@ -192,8 +191,8 @@ class IntegrityQueueTests(unittest.TestCase):
 
                     self.assertIsNotNone(detail)
                     self.assertEqual(detail["hashed"], 4)
-                    self.assertEqual(detail["remoteActive"], 2)
-                    self.assertEqual(max_in_flight, 2)
+                    self.assertEqual(detail["remoteActive"], 1)
+                    self.assertEqual(max_in_flight, 1)
                 finally:
                     release_remote.set()
 

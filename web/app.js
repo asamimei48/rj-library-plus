@@ -15,7 +15,7 @@ import 'material/indicators/progress.js?v=20261127-2'
 import 'material/list/list.js'
 import 'material/list/list-item.js'
 import 'material/internal/ripple/ripple.js'
-import { snack } from 'material/snackbar/snackbar.js'
+import { snack as showSnackbar } from 'material/snackbar/snackbar.js'
 
 /* Progress is a shadow-DOM component. Keep these two visual fixes independent
    of cached vendor modules as well: no trailing stop dot, and active bar height
@@ -92,6 +92,7 @@ const state = {
   downloadsCoverPollCount: 0,
   downloadsTimer: 0,
   downloadsLoading: false,
+  downloadCompletions: { seen: null, loading: false, timer: 0 },
   favorites: new Set(),
   favoriteWorks: [],
   favoritesLoading: false,
@@ -276,6 +277,10 @@ async function loadConfigState() {
 async function startApp() {
   if (!els.authGate.hidden) els.authGate.hidden = true
   document.body.classList.remove('auth-locked')
+  if (!state.downloadCompletions.timer) {
+    state.downloadCompletions.timer = window.setInterval(loadDownloadCompletions, 3000)
+  }
+  loadDownloadCompletions()
   await loadConfigState()
   applyView(false)
   loadIntegrityQueue()
@@ -319,6 +324,7 @@ function showAuthGate() {
   els.authError.textContent = ''
   document.body.classList.add('auth-locked')
   els.authGate.hidden = false
+  state.downloadCompletions.seen = null
   if (els.filesDialog) els.filesDialog.hidden = true
   if (els.detailDialog) els.detailDialog.hidden = true
   clearTimeout(state.integrity.timer)
@@ -357,6 +363,15 @@ async function pairDevice() {
 /* ------------------------------------------------------------------
    Helpers
    ------------------------------------------------------------------ */
+
+function snack(message, options) {
+  const snackbar = showSnackbar(message, options)
+  if (typeof snackbar.showPopover === 'function') {
+    snackbar.setAttribute('popover', 'manual')
+    snackbar.showPopover()
+  }
+  return snackbar
+}
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -2240,6 +2255,32 @@ async function openWorkFromFavorites(rj) {
   openDetail(rj)
 }
 
+async function loadDownloadCompletions() {
+  const completions = state.downloadCompletions
+  if (!els.authGate.hidden || document.hidden || completions.loading) return
+  completions.loading = true
+  try {
+    const { tasks } = await api('/api/downloads/completed')
+    if (!els.authGate.hidden) return
+    if (!completions.seen) {
+      completions.seen = new Set(tasks.map((task) => task.id))
+      return
+    }
+    if (document.hidden) return
+    const works = new Set()
+    for (const task of tasks) {
+      if (completions.seen.has(task.id)) continue
+      completions.seen.add(task.id)
+      works.add(task.rj)
+    }
+    if (works.size) snack(`${[...works].join('、')} 下载完成`)
+  } catch {
+    // Retry on the next poll without interrupting playback.
+  } finally {
+    completions.loading = false
+  }
+}
+
 async function loadDownloads({ quiet = false } = {}) {
   if (state.downloadsLoading) return
   if (!quiet) state.downloadsCoverPollCount = 0
@@ -2354,7 +2395,11 @@ function renderDownloads() {
         </div>
         <div class="download-task-copy">
           <details>
-            <summary class="download-task-summary"></summary>
+            <summary class="download-task-summary">
+              <div class="download-task-title-row"></div>
+              <md-progress type="linear" aria-label="任务总进度"></md-progress>
+              <div class="download-task-stats"></div>
+            </summary>
             <ul class="download-task-files" aria-label="文件下载进度"></ul>
           </details>
           <div class="download-task-error" hidden></div>
@@ -2371,14 +2416,32 @@ function renderDownloads() {
 
 function updateDownloadTask(card, task) {
   const progress = task.state === 'finished' ? 1 : Math.max(0, Math.min(1, Number(task.progress) || 0))
-  const percent = Math.round(progress * 100)
   const counts = task.counts || {}
+  const files = task.files || []
+  const running = ['queued', 'downloading'].includes(task.state)
+  const readyFiles = (counts.finished || 0) + (counts.verify_queued || 0)
+    + (counts.verifying || 0) + (counts.remote_verifying || 0)
+  const unknownTransfer = files.some((file) => !Number(file.size) && ['pending', 'downloading'].includes(file.status))
+  const transferComplete = !unknownTransfer && (progress === 1 || (
+    !Number(task.totalBytes) && task.fileCount > 0 && readyFiles === task.fileCount
+  ))
+  const checking = running && transferComplete && (counts.verifying > 0 || counts.remote_verifying > 0)
+  const waiting = running && transferComplete && counts.verify_queued > 0
+  const status = checking ? 'verifying' : waiting ? 'verify_queued' : task.state
+  const waitingForHash = waiting && files.some((file) => file.status === 'verify_queued' && file.verifyPhase !== 'remote')
+  const waitingLabel = waitingForHash ? '等待哈希校验' : '等待云端校验'
+  const statusLabel = checking ? '校验中' : waiting ? waitingLabel : downloadStatusLabel(task.state)
+  const percent = transferComplete ? 100 : Math.min(99, Math.round(progress * 100))
   const details = $('details', card)
+  const summary = $('summary', details)
+  const bar = $('md-progress', summary)
+  bar.value = transferComplete ? 1 : progress
+  bar.indeterminate = checking
+  bar.setAttribute('aria-label', checking ? '任务哈希校验进度' : '任务总进度')
   const kindTag = task.repair
     ? '<span class="download-task-kind is-repair">云端修复</span>'
     : '<span class="download-task-kind is-normal">普通下载</span>'
-  updateDownloadMarkup($('summary', details), `
-    <div class="download-task-title-row">
+  updateDownloadMarkup($('.download-task-title-row', summary), `
       <div class="download-task-title">
         <div class="download-task-meta">
           <span class="download-task-rj">${esc(task.rj)}</span>
@@ -2386,16 +2449,13 @@ function updateDownloadTask(card, task) {
         </div>
         <h2>${esc(task.title || task.rj)}</h2>
       </div>
-      <span class="download-status state-${esc(task.state)}">${esc(downloadStatusLabel(task.state))}</span>
-      <md-icon class="disclosure-chevron" aria-hidden="true">expand_more</md-icon>
-    </div>
-    <md-progress type="linear" value="${progress}" aria-label="任务总进度"></md-progress>
-    <div class="download-task-stats">
+      <span class="download-status state-${esc(status)}">${esc(statusLabel)}</span>
+      <md-icon class="disclosure-chevron" aria-hidden="true">expand_more</md-icon>`)
+  updateDownloadMarkup($('.download-task-stats', summary), `
       <span>${percent}%</span>
       <span>${fmtSize(task.downloadedBytes)} / ${fmtSize(task.totalBytes)}</span>
       <span>${fmtSpeed(task.speed)}</span>
-      <span>${counts.finished || 0} / ${task.fileCount} 个文件</span>
-    </div>`)
+      <span>${counts.finished || 0} / ${task.fileCount} 个文件</span>`)
   if (details.open) renderDownloadFiles(details, task)
   const error = $('.download-task-error', card)
   error.hidden = !task.error
@@ -3252,6 +3312,17 @@ async function createDownloadTask() {
    ------------------------------------------------------------------ */
 
 function bindEvents() {
+  // A newly opened modal joins the browser top layer above earlier popovers.
+  document.addEventListener('open', (event) => {
+    if (event.target.localName !== 'md-dialog') return
+    queueMicrotask(() => {
+      const snackbar = $('md-snackbar[popover][open]')
+      if (event.defaultPrevented || !snackbar) return
+      snackbar.hidePopover()
+      snackbar.showPopover()
+    })
+  }, true)
+
   els.authSubmit.addEventListener('click', pairDevice)
   els.authPin.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {

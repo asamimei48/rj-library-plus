@@ -1794,9 +1794,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "app": "rj-library"})
             elif path == "/api/prefetch":
                 self._json({"ok": True, **prefetch_status()})
-            elif path == "/api/downloads":
+            elif path in ("/api/downloads", "/api/downloads/completed"):
                 if download_manager is None:
                     self._error("下载管理器尚未启动", 503)
+                elif path == "/api/downloads/completed":
+                    self._json({"ok": True, "tasks": download_manager.completed_downloads()})
                 else:
                     self._json(_decorate_download_payload(download_manager.list_tasks()))
             elif path == "/api/integrity":
@@ -2406,6 +2408,8 @@ class Handler(BaseHTTPRequestHandler):
                 cache_control = "no-cache"
             else:
                 cache_control = "public, max-age=31536000, immutable"
+        elif rel.startswith(("favicon", "apple-touch-icon", "icon-")) or rel == "manifest.webmanifest":
+            cache_control = "no-store"
         else:
             cache_control = (
                 "no-cache" if target.suffix in {".html", ".css", ".js"} else "public, max-age=3600"

@@ -18,12 +18,9 @@ from typing import Generator
 import xxhash
 
 from downloader import (
-    WINDOWS_REPLACEMENTS, DownloadError, DownloadManager, RemoteRateLimited,
+    REMOTE_VERIFY_SLOT, WINDOWS_REPLACEMENTS, DownloadError, DownloadManager, RemoteRateLimited,
     file_stamp, repair_path, sanitize_name,
 )
-
-
-REMOTE_VERIFY_WORKERS = 2
 
 
 _BROWSER_CONTROLS = str.maketrans({code: chr(0x2400 + code) for code in range(32)})
@@ -157,8 +154,10 @@ def plan_repair(manager: DownloadManager, rj: str, root: Path, record: dict) -> 
                         next(events)
                 except StopIteration as done:
                     digest, _ = done.value
-            if digest and manager.check_remote_hash(base, file["id"], digest):
-                continue
+            if digest:
+                with REMOTE_VERIFY_SLOT:
+                    if manager.check_remote_hash(base, file["id"], digest):
+                        continue
             if file_stamp(dest) != original:
                 raise ValueError(f"文件已变化，请重新校验：{dest.name}")
         if not file["id"]:
@@ -324,8 +323,7 @@ def verify_folder(manager: DownloadManager, rj: str, root: Path) -> Generator[di
                 event_queue.put(build_stage_event(prefer_remote=True))
                 if pending_remote == 0 or stop_event.is_set():
                     event_queue.put(None)
-            for _ in range(REMOTE_VERIFY_WORKERS):
-                remote_queue.put(None)
+            remote_queue.put(None)
 
     def remote_worker() -> None:
         nonlocal pending_remote, rate_limit, worker_error
@@ -334,38 +332,36 @@ def verify_folder(manager: DownloadManager, rj: str, root: Path) -> Generator[di
             if item is None:
                 return
             index, label, file_id, digest = item
-            if stop_event.is_set():
-                return
-            with state_lock:
-                limited = rate_limit
-                if not limited:
-                    remote_active.append(label)
-                    event_queue.put(build_stage_event(prefer_remote=True))
-            if limited:
-                status, reason = "unverified", limited
+            if rate_limit:
+                status, reason = "unverified", rate_limit
             else:
-                try:
-                    matched = manager.check_remote_hash(base, file_id, digest)
-                    status = "matched" if matched else "mismatch"
-                    reason = "" if matched else "XXH3-128 哈希不同"
-                except DownloadError as exc:
-                    status, reason = "unverified", str(exc)
-                    if isinstance(exc, RemoteRateLimited):
-                        with state_lock:
-                            rate_limit = reason
-                except BaseException as exc:
+                with REMOTE_VERIFY_SLOT:
+                    if stop_event.is_set():
+                        return
                     with state_lock:
-                        worker_error = exc
-                        stop_event.set()
-                        if label in remote_active:
-                            remote_active.remove(label)
-                        pending_remote -= 1
-                        event_queue.put(None)
-                    return
+                        remote_active.append(label)
+                        event_queue.put(build_stage_event(prefer_remote=True))
+                    try:
+                        matched = manager.check_remote_hash(base, file_id, digest)
+                        status = "matched" if matched else "mismatch"
+                        reason = "" if matched else "XXH3-128 哈希不同"
+                    except DownloadError as exc:
+                        status, reason = "unverified", str(exc)
+                        if isinstance(exc, RemoteRateLimited):
+                            with state_lock:
+                                rate_limit = reason
+                    except BaseException as exc:
+                        with state_lock:
+                            worker_error = exc
+                            stop_event.set()
+                            pending_remote -= 1
+                            event_queue.put(None)
+                        return
+                    finally:
+                        with state_lock:
+                            remote_active.clear()
 
             with state_lock:
-                if label in remote_active:
-                    remote_active.remove(label)
                 pending_remote -= 1
                 commit_slot_locked(index, label, status, reason)
                 event_queue.put(build_stage_event(prefer_remote=True))
@@ -373,13 +369,9 @@ def verify_folder(manager: DownloadManager, rj: str, root: Path) -> Generator[di
                     event_queue.put(None)
 
     hash_thread = threading.Thread(target=hash_worker, daemon=True, name=f"rj-hash-{rj}")
-    remote_threads = [
-        threading.Thread(target=remote_worker, daemon=True, name=f"rj-remote-{rj}-{i}")
-        for i in range(REMOTE_VERIFY_WORKERS)
-    ]
+    remote_thread = threading.Thread(target=remote_worker, daemon=True, name=f"rj-remote-{rj}")
     hash_thread.start()
-    for worker in remote_threads:
-        worker.start()
+    remote_thread.start()
 
     try:
         while True:
@@ -392,11 +384,9 @@ def verify_folder(manager: DownloadManager, rj: str, root: Path) -> Generator[di
         yield {"type": "finished", "extras": extras}
     finally:
         stop_event.set()
-        for _ in range(REMOTE_VERIFY_WORKERS):
-            remote_queue.put(None)
+        remote_queue.put(None)
         hash_thread.join(timeout=5)
-        for worker in remote_threads:
-            worker.join(timeout=5)
+        remote_thread.join(timeout=5)
 
 
 @dataclass

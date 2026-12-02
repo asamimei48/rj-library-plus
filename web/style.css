@@ -240,6 +240,22 @@ md-app-bar::part(elevation) {
   letter-spacing: 0.01em;
 }
 
+.brand-logo {
+  display: inline-grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 10px;
+  background: #f8d6e4;
+  color: #111111;
+  font-family: var(--noema-sans);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  user-select: none;
+}
+
 .appbar-sub {
   color: var(--md-sys-color-on-surface-variant);
   font-size: 8px;
@@ -1061,9 +1077,25 @@ md-dialog {
 }
 
 md-snackbar {
+  display: block;
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 10002;
+  width: auto;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
   --md-snackbar-container-color: var(--md-sys-color-inverse-surface);
   --md-snackbar-supporting-text-color: var(--md-sys-color-inverse-on-surface);
-  --md-snackbar-bottom: 24px;
+  --md-snackbar-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+md-snackbar::backdrop {
+  display: none;
 }
 
 /* ------------------------------------------------------------------
@@ -2813,7 +2845,7 @@ body.has-mini .secondary-panel {
   }
 
   md-snackbar {
-    --md-snackbar-bottom: 18px;
+    --md-snackbar-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   }
 }
 

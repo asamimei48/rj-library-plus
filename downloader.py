@@ -66,7 +66,7 @@ DEFAULT_FILE_CONCURRENCY = 1
 MIN_FILE_CONCURRENCY = 1
 MAX_FILE_CONCURRENCY = 99
 MIN_SEGMENT_BYTES = 128 * 1024
-REMOTE_VERIFY_WORKERS = 2
+REMOTE_VERIFY_SLOT = threading.Lock()
 
 
 def clamp_download_concurrency(value: object) -> int:
@@ -414,7 +414,7 @@ class DownloadManager:
                             downloaded = max(0, int(file.get("downloaded") or 0))
                             if file.get("status") in ("verify_queued", "verifying", "remote_verifying") or (size > 0 and downloaded >= size):
                                 file["status"] = "verify_queued"
-                                file["verifyPhase"] = "remote" if file.get("xxh3") else ""
+                                file["verifyPhase"] = "remote" if file.get("xxh3") and file.get("hashStamp") else ""
                             else:
                                 file["status"] = "pending"
                                 file["verifyPhase"] = ""
@@ -450,6 +450,14 @@ class DownloadManager:
         tasks.sort(key=lambda item: item.get("createdAt", 0), reverse=True)
         active = sum(1 for task in tasks if task["state"] not in TERMINAL_TASK_STATES)
         return {"ok": True, "tasks": tasks, "active": active}
+
+    def completed_downloads(self) -> list[dict]:
+        with self.lock:
+            return [
+                {"id": task["id"], "rj": task["rj"]}
+                for task in self.tasks.values()
+                if task.get("state") == "finished" and not task.get("repair") and task.get("rj")
+            ]
 
     def _public_task(self, task: dict) -> dict:
         files = task.get("files", [])
@@ -826,12 +834,11 @@ class DownloadManager:
                 ).start()
             if not self._remote_verify_workers_started:
                 self._remote_verify_workers_started = True
-                for worker_idx in range(1, REMOTE_VERIFY_WORKERS + 1):
-                    threading.Thread(
-                        target=self._remote_verify_worker,
-                        daemon=True,
-                        name=f"rj-remote-verify-worker-{worker_idx}",
-                    ).start()
+                threading.Thread(
+                    target=self._remote_verify_worker,
+                    daemon=True,
+                    name="rj-remote-verify-worker",
+                ).start()
             target = self.download_concurrency()
             while len(self._download_workers) < target:
                 worker_num = next(self._worker_seq)
@@ -923,6 +930,10 @@ class DownloadManager:
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_file() and (not remote_size or target.stat().st_size == remote_size):
             return "verify_target", target.stat().st_size, None
+
+        if not remote_size and file and file.get("xxh3") and (stamp := file.get("hashStamp")):
+            if stamp == file_stamp(part):
+                return "verify_part", stamp[2], None
 
         segments = file.get("segments") if isinstance(file, dict) else None
         if isinstance(segments, list) and segments:
@@ -1038,18 +1049,6 @@ class DownloadManager:
             thread.start()
         self.save(force=True)
 
-    def _requeue_waiting_remote_verifies_locked(self, task_id: str) -> None:
-        self._queued_remote_verify_keys.pop(task_id, None)
-        active = self._active_verifies.get(task_id, set())
-        task = self.tasks.get(task_id)
-        if not task:
-            return
-        for index, file in enumerate(task.get("files", [])):
-            key = self._file_track_key(file, index)
-            if file.get("status") == "remote_verifying" and key not in active:
-                file["status"] = "verify_queued"
-                file["verifyPhase"] = "remote" if file.get("xxh3") else ""
-
     def _pause_locked(self, task_id: str) -> bool:
         task = self.tasks.get(task_id)
         if not task:
@@ -1062,7 +1061,7 @@ class DownloadManager:
         self._task_gen[task_id] = self._task_gen.get(task_id, 0) + 1
         self._queued_download_keys.pop(task_id, None)
         self._queued_verify_keys.pop(task_id, None)
-        self._requeue_waiting_remote_verifies_locked(task_id)
+        self._queued_remote_verify_keys.pop(task_id, None)
         task["state"] = "paused"
         task["updatedAt"] = time.time()
         task["speed"] = 0
@@ -1453,16 +1452,17 @@ class DownloadManager:
                 task = self.tasks.get(task_id)
                 control = self.controls.get(task_id)
                 queued = self._queued_remote_verify_keys.get(task_id)
+                current_generation = self._task_gen.get(task_id, 0) == gen
                 if (
                     not task
                     or not control
-                    or self._task_gen.get(task_id, 0) != gen
+                    or not current_generation
                     or control["cancel"].is_set()
                     or not control["run"].is_set()
                     or not queued
                     or key not in queued
                 ):
-                    if queued:
+                    if queued and current_generation:
                         queued.discard(key)
                     self.queue_cond.notify_all()
                     continue
@@ -1713,7 +1713,7 @@ class DownloadManager:
                 self._task_gen[task_id] = self._task_gen.get(task_id, 0) + 1
                 self._queued_download_keys.pop(task_id, None)
                 self._queued_verify_keys.pop(task_id, None)
-                self._requeue_waiting_remote_verifies_locked(task_id)
+                self._queued_remote_verify_keys.pop(task_id, None)
                 task["state"] = "paused"
                 task["error"] = f"{reason}，任务已自动暂停"
                 task["speed"] = 0
@@ -1778,42 +1778,42 @@ class DownloadManager:
                 else:
                     raise DownloadError(f"暂存文件不存在：{file.get('name')}")
             stamp = file_stamp(verify_path)
-            total = verify_path.stat().st_size
             with self.lock:
                 reusable = (
                     bool(file.get("xxh3"))
                     and stamp is not None
                     and file.get("hashStamp") == stamp
-                    and int(file.get("verifyBytesTotal") or -1) == total
                 )
                 digest = str(file.get("xxh3") or "") if reusable else ""
                 sha_digest = str(file.get("sha256") or "") if reusable else ""
-            if not reusable:
+            if reusable:
+                total = stamp[2]
+            else:
                 digest, sha_digest, total = self._hash_local_file(task, file, verify_path, control=control)
-                stamp = file_stamp(verify_path)
-            self._check_control_now(control)
+                if stamp is None or stamp != file_stamp(verify_path):
+                    raise DownloadError("文件在哈希计算期间发生变化")
             with self.lock:
-                self._active_verifies.get(task_id, set()).discard(key)
                 file["xxh3"] = digest
                 file["sha256"] = sha_digest
-                if stamp is not None:
-                    file["hashStamp"] = stamp
+                file["hashStamp"] = stamp
                 file["verifyBytesRead"] = total
                 file["verifyBytesTotal"] = total
                 if control["cancel"].is_set():
                     file["status"] = "cancelled"
                     file["verifyPhase"] = ""
-                elif not control["run"].is_set() or self._task_gen.get(task_id, 0) != gen:
+                else:
                     file["status"] = "verify_queued"
                     file["verifyPhase"] = "remote"
-                else:
-                    file["status"] = "remote_verifying"
-                    file["verifyPhase"] = "remote"
+                task["updatedAt"] = time.time()
+                self._active_verifies.get(task_id, set()).discard(key)
+                # Keep completed local hashes across a forced service restart.
+                if not reusable and file["status"] != "cancelled":
+                    self.save(force=True)
+                if (file["status"] == "verify_queued" and control["run"].is_set()
+                        and self._task_gen.get(task_id, 0) == gen):
                     self._queued_remote_verify_keys.setdefault(task_id, set()).add(key)
                     self._remote_verify_queue.append((task_id, file, source_kind, gen, key))
-                task["updatedAt"] = time.time()
                 self.queue_cond.notify_all()
-            self.save()
         except Exception as exc:
             self._handle_verify_error(
                 task_id, file, part, verify_path, source_kind, key, control, exc, clear_hash_on_pause=True
@@ -1828,6 +1828,7 @@ class DownloadManager:
             file_id = int(file.get("id") or 0)
             digest = str(file.get("xxh3") or "")
         verify_path = target if source_kind == "target" else part
+        acquired = False
 
         try:
             self._check_control_now(control)
@@ -1847,7 +1848,13 @@ class DownloadManager:
                         file["hashStamp"] = stamp
                     file["verifyBytesRead"] = total
                     file["verifyBytesTotal"] = total
+            while not acquired:
+                self._check_control_now(control)
+                acquired = REMOTE_VERIFY_SLOT.acquire(timeout=0.1)
             with self.lock:
+                self._check_control_now(control)
+                if self._task_gen.get(task_id, 0) != gen:
+                    raise DownloadPaused()
                 file["status"] = "remote_verifying"
                 file["verifyPhase"] = "remote"
                 task["updatedAt"] = time.time()
@@ -1877,6 +1884,9 @@ class DownloadManager:
             self._handle_verify_error(
                 task_id, file, part, verify_path, source_kind, key, control, exc, clear_hash_on_pause=False
             )
+        finally:
+            if acquired:
+                REMOTE_VERIFY_SLOT.release()
 
     def _stream_ranges(self, task_id: str, file: dict, part: Path, remote_size: int, control: dict) -> None:
         if remote_size <= 0:
@@ -2179,7 +2189,7 @@ class DownloadManager:
         with self.lock:
             file["verifyBytesRead"] = total
             file["verifyPhase"] = "remote"
-            file["status"] = "remote_verifying"
+            file["status"] = "verify_queued"
             file["xxh3"] = digest
             file["sha256"] = sha_digest
             if stamp is not None:
@@ -2189,14 +2199,17 @@ class DownloadManager:
         task_id = task.get("id")
         prev_task_id = getattr(self._thread_local, "task_id", None)
         self._thread_local.task_id = task_id
-        try:
-            self._verify_remote_hash(task.get("apiBase") or API_BASES[0], int(file.get("id") or 0), digest)
-        except Exception:
-            if control is not None:
-                self._check_control_now(control)
-            raise
-        finally:
-            self._thread_local.task_id = prev_task_id
+        with REMOTE_VERIFY_SLOT:
+            with self.lock:
+                file["status"] = "remote_verifying"
+            try:
+                self._verify_remote_hash(task.get("apiBase") or API_BASES[0], int(file.get("id") or 0), digest)
+            except Exception:
+                if control is not None:
+                    self._check_control_now(control)
+                raise
+            finally:
+                self._thread_local.task_id = prev_task_id
         if control is not None:
             self._check_control_now(control)
 

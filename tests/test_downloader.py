@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from downloader import DownloadManager, HashMismatch, RemoteRateLimited, inspect_route, sanitize_name, website_segment_size
+from integrity import verify_folder
 
 
 FIXTURE = bytes((index * 31 + 17) % 251 for index in range(2_400_123))
@@ -295,7 +296,7 @@ class DownloaderTests(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertEqual(ready_public["state"], "finished")
                 self.assertEqual(set(verified_order), {10, 11})
-                self.assertLessEqual(max_verify_concurrent, 2)
+                self.assertLessEqual(max_verify_concurrent, 1)
                 self.assertEqual((root / "RJ100002" / "c.bin").read_bytes(), b"ready1")
                 self.assertEqual((root / "RJ100002" / "d.bin").read_bytes(), b"ready2")
             finally:
@@ -989,19 +990,71 @@ class DownloaderTests(unittest.TestCase):
             for name in ("f1.bin", "f2.bin", "f3.bin"):
                 self.assertEqual((root / "RJ700003" / name).read_bytes(), FIXTURE)
 
+    def test_restart_preserves_completed_hashes_and_rechecks_stale_ones(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            state_path = root / "downloads.json"
+            stage = root / ".rj-library-downloading" / "restart" / "payload"
+            stage.mkdir(parents=True)
+            hash_calls = []
+
+            class TrackingManager(LocalManager):
+                def _hash_local_file(self, task, file, path, *, control=None):
+                    hash_calls.append(file["key"])
+                    return super()._hash_local_file(task, file, path, control=control)
+
+            manager = TrackingManager(state_path, lambda: str(root), urllib.request.build_opener, lambda *_: None)
+            files = []
+            for index, (name, content) in enumerate((("cached", b"abc"), ("changed", b"abc"),
+                                                     ("legacy", b"abc"), ("empty", b"")), 1):
+                (stage / f"{name}.part").write_bytes(content)
+                files.append({"id": index, "key": name, "name": name, "size": len(content),
+                              "downloaded": len(content), "status": "verify_queued"})
+            manager.tasks["restart"] = {"id": "restart", "rj": "RJ800002", "state": "downloading",
+                                        "stage": str(stage), "target": str(root / "RJ800002"), "files": files}
+            manager.save(force=True)
+            for file in files:
+                manager.last_save = float("inf")  # An ordinary progress save would be throttled.
+                manager._run_hash_item("restart", file, "part", 0, file["key"])
+            saved = json.loads(state_path.read_text(encoding="utf-8"))["tasks"][0]["files"]
+            self.assertTrue(all(file.get("xxh3") and file.get("hashStamp") for file in saved))
+
+            files[0]["verifyBytesRead"] = files[0]["verifyBytesTotal"] = 0
+            replacement = stage / "replacement"
+            replacement.write_bytes(b"xyz")
+            replacement.replace(stage / "changed.part")
+            files[2].pop("hashStamp")
+            manager.save(force=True)
+
+            hash_calls.clear()
+            restarted = TrackingManager(state_path, lambda: str(root), urllib.request.build_opener, lambda *_: None)
+            restarted.resume("restart")
+            restarted.threads["restart"].join(timeout=5)
+            self.assertEqual(restarted.list_tasks()["tasks"][0]["state"], "finished")
+            self.assertCountEqual(hash_calls, ["changed", "legacy"])
+            self.assertEqual((root / "RJ800002" / "changed").read_bytes(), b"xyz")
+
     def test_download_verify_hashes_continuously_ahead_of_remote_queue(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             hash_calls: list[int] = []
             remote_started = threading.Event()
-            two_remote_active = threading.Event()
             release_remote = threading.Event()
+            folder_hashed = threading.Event()
+            folder_events = []
             remote_lock = threading.Lock()
             active_remote: set[int] = set()
             max_remote_active = 0
             rate_limited_once = True
 
             class PipelineManager(DownloadManager):
+                def fetch_catalog_files(self, _rj):
+                    return "fixture", [{"id": 4, "path": [], "name": "local.bin", "size": 6}]
+
+                def check_remote_hash(self, base, file_id, digest):
+                    self._verify_remote_hash(base, file_id, digest)
+                    return True
+
                 def _hash_local_file(self, task, file, path, *, control=None):
                     hash_calls.append(file["id"])
                     return super()._hash_local_file(task, file, path, control=control)
@@ -1012,8 +1065,6 @@ class DownloaderTests(unittest.TestCase):
                         active_remote.add(file_id)
                         max_remote_active = max(max_remote_active, len(active_remote))
                         remote_started.set()
-                        if len(active_remote) >= 2:
-                            two_remote_active.set()
                     try:
                         if not release_remote.wait(5):
                             raise RuntimeError("release_remote timeout")
@@ -1065,27 +1116,44 @@ class DownloaderTests(unittest.TestCase):
                     for idx in (1, 2, 3)
                 ],
             }
+            folder = root / "RJ800004"
+            folder.mkdir()
+            (folder / "local.bin").write_bytes(b"data-4")
+
+            def run_folder_check():
+                for event in verify_folder(manager, folder.name, folder):
+                    folder_events.append(event)
+                    if event.get("hashDone"):
+                        folder_hashed.set()
+
+            folder_thread = threading.Thread(target=run_folder_check, daemon=True)
             try:
                 manager.resume("pipe")
                 self.assertTrue(remote_started.wait(3))
-                self.assertTrue(two_remote_active.wait(3))
-                # Even while f1/f2 are blocked inside remote verification, f3 must already finish local hashing.
+                folder_thread.start()
+                self.assertTrue(folder_hashed.wait(3))
                 deadline = time.monotonic() + 3
                 snapshot = []
                 while time.monotonic() < deadline:
                     snapshot = manager.list_tasks()["tasks"][0]["files"]
-                    if len(hash_calls) == 3 and snapshot[2]["status"] == "remote_verifying":
+                    if all(file["verifyPhase"] == "remote" for file in snapshot):
                         break
                     time.sleep(0.01)
                 self.assertEqual(sorted(hash_calls), [1, 2, 3])
-                self.assertEqual(max_remote_active, 2)
-                self.assertEqual(snapshot[2]["status"], "remote_verifying")
-                self.assertEqual(snapshot[2]["verifyPhase"], "remote")
+                self.assertEqual([file["status"] for file in snapshot],
+                                 ["remote_verifying", "verify_queued", "verify_queued"])
+                self.assertTrue(all(file["verifyPhase"] == "remote" for file in snapshot))
+                self.assertTrue(all(event.get("remoteActive", 0) == 0 for event in folder_events))
             finally:
                 release_remote.set()
                 thread = manager.threads.get("pipe")
                 if thread is not None:
                     thread.join(timeout=5)
+                if folder_thread.ident is not None:
+                    folder_thread.join(timeout=5)
+
+            self.assertEqual(max_remote_active, 1)
+            self.assertEqual(folder_events[-1]["type"], "finished")
 
             paused = manager.list_tasks()["tasks"][0]
             self.assertEqual(paused["state"], "paused")
