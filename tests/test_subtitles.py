@@ -19,6 +19,7 @@ class SubtitleTests(unittest.TestCase):
             self.assertEqual(matching_subtitles(root, root / "mp3/Voice.mp3"), [
                 {"path": "mp3/Voice.MP3.VTT", "priority": 0},
                 {"path": "mp3/Voice.lrc", "priority": 1},
+                {"path": "mp3/Voice.srt", "priority": 1},
                 {"path": "Kikoeru.Extras/Subtitles/zh/Voice.lrc", "priority": 2},
             ])
             self.assertEqual(matching_subtitles(root, root / "wav/Voice.wav"), [
@@ -38,6 +39,20 @@ class SubtitleTests(unittest.TestCase):
                 {"start": 1, "end": 3, "text": "A & B"},
                 {"start": 2.5, "end": 4, "text": "Second"},
             ])
+
+    def test_srt_decodes_text_and_keeps_cue_end_times(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "track.SRT"
+            for encoding in ("utf-8-sig", "utf-16", "gb18030"):
+                with self.subTest(encoding=encoding):
+                    path.write_bytes((
+                        "1\r\n00:00:01,125 --> 00:00:02,500\r\n<i>第一行</i>\r\n第二行 &amp; 字幕\r\n\r\n"
+                        "2\r\n00:00:04.250-->00:00:06.000\r\n下一段\r\n"
+                    ).encode(encoding))
+                    self.assertEqual(read_subtitle(path), [
+                        {"start": 1.125, "end": 2.5, "text": "第一行\n第二行 & 字幕"},
+                        {"start": 4.25, "end": 6, "text": "下一段"},
+                    ])
 
     def test_lrc_decodes_bom_and_gb18030_with_offsets_and_repeated_tags(self):
         with tempfile.TemporaryDirectory() as directory:
